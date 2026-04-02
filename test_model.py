@@ -1,9 +1,10 @@
 from transformers import AutoTokenizer, AutoModelForCausalLM
 from peft import PeftModel
 import torch
+import os
 
 BASE_MODEL   = "Qwen/Qwen2.5-1.5B-Instruct"
-ADAPTER_PATH = r"c:\Users\Aniket Negi\Coding\Book teacher\book_explainer_qwen"
+ADAPTER_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "book_explainer_qwen")
 
 print("Loading base model...")
 tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL, trust_remote_code=True)

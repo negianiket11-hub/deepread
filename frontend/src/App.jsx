@@ -1,14 +1,12 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef } from 'react'
 import { jsPDF } from 'jspdf'
 import './App.css'
 
 export default function App() {
-  const [pdfFile, setPdfFile]       = useState(null)
-  const [bookName, setBookName]     = useState('')
-  const [maxChunks, setMaxChunks]   = useState(10)
-  const [results, setResults]       = useState([])
-  const [progress, setProgress]     = useState(0)
-  const [total, setTotal]           = useState(0)
+  const [pdfFile, setPdfFile]         = useState(null)
+  const [bookName, setBookName]       = useState('')
+  const [maxChunks, setMaxChunks]     = useState(10)
+  const [results, setResults]         = useState([])
   const [status, setStatus]           = useState('idle')
   const [errorMsg, setErrorMsg]       = useState('')
   const [totalInBook, setTotalInBook] = useState(0)
@@ -16,17 +14,19 @@ export default function App() {
 
   const handleFileChange = (e) => {
     const file = e.target.files[0]
-    if (file && file.type === 'application/pdf') {
-      setPdfFile(file)
-      if (!bookName) setBookName(file.name.replace('.pdf', ''))
+    if (!file) return
+    if (file.type !== 'application/pdf') {
+      alert('Please select a PDF file.')
+      e.target.value = ''
+      return
     }
+    setPdfFile(file)
+    if (!bookName) setBookName(file.name.replace(/\.pdf$/i, ''))
   }
 
   const handleAnalyse = async () => {
     if (!pdfFile) return
     setResults([])
-    setProgress(0)
-    setTotal(0)
     setStatus('loading')
     setErrorMsg('')
 
@@ -43,14 +43,13 @@ export default function App() {
 
       const data = await response.json()
 
-      if (data.error) {
+      if (!response.ok || data.error) {
         setStatus('error')
-        setErrorMsg(data.error)
+        setErrorMsg(data.error || `Server error (${response.status})`)
         return
       }
 
       setResults(data.results)
-      setProgress(data.results.length)
       setTotalInBook(data.total_in_book || data.results.length)
       setStatus('done')
 
@@ -60,46 +59,48 @@ export default function App() {
     }
   }
 
+  // Regex-based parser — order-independent, handles section text containing other key names
   const parseAnalysis = (text) => {
     const s = { SIMPLE: '', DEEP: '', EXAMPLE: '', CONTEXT: '' }
-    const keys = ['SIMPLE', 'DEEP', 'EXAMPLE', 'CONTEXT']
-    keys.forEach((key, i) => {
-      const next = keys[i + 1]
-      const start = text.indexOf(`${key}:`)
-      if (start === -1) return
-      const end = next ? text.indexOf(`${next}:`) : text.length
-      s[key] = text.slice(start + key.length + 1, end === -1 ? text.length : end).trim()
-    })
+    const pattern = /(?:^|\n)(SIMPLE|DEEP|EXAMPLE|CONTEXT):\s*([\s\S]*?)(?=\n(?:SIMPLE|DEEP|EXAMPLE|CONTEXT):|$)/g
+    let match
+    while ((match = pattern.exec(text)) !== null) {
+      s[match[1]] = match[2].trim()
+    }
     return s
   }
 
   const downloadPDF = () => {
-    const doc = new jsPDF()
+    if (!results.length) return
+    const doc   = new jsPDF()
     const pageW = doc.internal.pageSize.getWidth()
+    const pageH = doc.internal.pageSize.getHeight()
     const margin = 15
-    const maxW = pageW - margin * 2
+    const maxW   = pageW - margin * 2
     let y = 20
 
     const addText = (text, size, bold, color) => {
       doc.setFontSize(size)
       doc.setFont('helvetica', bold ? 'bold' : 'normal')
       doc.setTextColor(...color)
-      const lines = doc.splitTextToSize(text, maxW)
-      if (y + lines.length * size * 0.4 > 280) { doc.addPage(); y = 20 }
+      const lines    = doc.splitTextToSize(text, maxW)
+      const lineH    = size * 0.45
+      const blockH   = lines.length * lineH + 2
+      if (y + blockH > pageH - margin) { doc.addPage(); y = 20 }
       doc.text(lines, margin, y)
-      y += lines.length * size * 0.45 + 2
+      y += blockH
     }
 
-    addText(`${bookName} — Full Analysis`, 18, true, [30, 30, 30])
+    addText(`${bookName || 'Book'} — Full Analysis`, 18, true, [30, 30, 30])
     addText(`Passages analysed: ${results.length}`, 11, false, [100, 100, 100])
     y += 6
 
     results.forEach((r, idx) => {
-      if (y > 260) { doc.addPage(); y = 20 }
+      if (y > pageH - margin) { doc.addPage(); y = 20 }
       addText(`Passage ${idx + 1}`, 13, true, [60, 60, 200])
       addText(r.passage, 10, false, [80, 80, 80])
       y += 2
-      const s = parseAnalysis(r.analysis)
+      const s      = parseAnalysis(r.analysis || '')
       const labels = { SIMPLE: [0,128,0], DEEP: [180,0,0], EXAMPLE: [0,100,180], CONTEXT: [130,60,0] }
       Object.entries(labels).forEach(([key, color]) => {
         if (s[key]) {
@@ -111,28 +112,8 @@ export default function App() {
       y += 6
     })
 
-    doc.save(`${bookName}_analysis.pdf`)
+    doc.save(`${bookName || 'deepread'}_analysis.pdf`)
   }
-
-  const [activeIdx, setActiveIdx] = useState(0)
-  const paraRefs = useRef([])
-
-  useEffect(() => {
-    if (results.length === 0) return
-    const observer = new IntersectionObserver(
-      (entries) => {
-        entries.forEach(entry => {
-          if (entry.isIntersecting) {
-            const idx = Number(entry.target.dataset.idx)
-            setActiveIdx(idx)
-          }
-        })
-      },
-      { threshold: 0.5 }
-    )
-    paraRefs.current.forEach(el => { if (el) observer.observe(el) })
-    return () => observer.disconnect()
-  }, [results])
 
   return (
     <div className="app">
@@ -194,53 +175,51 @@ export default function App() {
               const s = parseAnalysis(r.analysis || '')
               return (
                 <div key={idx} className="passage-row">
-                  {/* LEFT — passage text */}
                   <div className="passage-col">
                     <span className="para-num">{idx + 1}</span>
                     <p className="passage-para">{r.passage}</p>
                   </div>
 
-                  {/* RIGHT — analysis */}
                   <div className="analysis-col">
                     <div className="analysis-label">Reading Guide</div>
-                  <div className="analysis-flow">
-                    {s.SIMPLE  && (
-                      <div className="flow-item simple">
-                        <div className="flow-header">
-                          <div className="flow-dot simple-dot" />
-                          <span>In plain words</span>
+                    <div className="analysis-flow">
+                      {s.SIMPLE && (
+                        <div className="flow-item simple">
+                          <div className="flow-header">
+                            <div className="flow-dot simple-dot" />
+                            <span>In plain words</span>
+                          </div>
+                          <p>{s.SIMPLE}</p>
                         </div>
-                        <p>{s.SIMPLE}</p>
-                      </div>
-                    )}
-                    {s.DEEP && (
-                      <div className="flow-item deep">
-                        <div className="flow-header">
-                          <div className="flow-dot deep-dot" />
-                          <span>Deeper meaning</span>
+                      )}
+                      {s.DEEP && (
+                        <div className="flow-item deep">
+                          <div className="flow-header">
+                            <div className="flow-dot deep-dot" />
+                            <span>Deeper meaning</span>
+                          </div>
+                          <p>{s.DEEP}</p>
                         </div>
-                        <p>{s.DEEP}</p>
-                      </div>
-                    )}
-                    {s.EXAMPLE && (
-                      <div className="flow-item example">
-                        <div className="flow-header">
-                          <div className="flow-dot example-dot" />
-                          <span>Real world</span>
+                      )}
+                      {s.EXAMPLE && (
+                        <div className="flow-item example">
+                          <div className="flow-header">
+                            <div className="flow-dot example-dot" />
+                            <span>Real world</span>
+                          </div>
+                          <p>{s.EXAMPLE}</p>
                         </div>
-                        <p>{s.EXAMPLE}</p>
-                      </div>
-                    )}
-                    {s.CONTEXT && (
-                      <div className="flow-item context">
-                        <div className="flow-header">
-                          <div className="flow-dot context-dot" />
-                          <span>In the book</span>
+                      )}
+                      {s.CONTEXT && (
+                        <div className="flow-item context">
+                          <div className="flow-header">
+                            <div className="flow-dot context-dot" />
+                            <span>In the book</span>
+                          </div>
+                          <p>{s.CONTEXT}</p>
                         </div>
-                        <p>{s.CONTEXT}</p>
-                      </div>
-                    )}
-                  </div>
+                      )}
+                    </div>
                   </div>
                 </div>
               )

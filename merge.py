@@ -1,5 +1,6 @@
 import glob
 import json
+import os
 import random
 
 INPUT_FILES  = "*_training_data.jsonl"
@@ -10,19 +11,18 @@ OUTPUT_FILE  = "training_data_final.jsonl"
 all_examples = []
 
 for f in sorted(glob.glob(INPUT_FILES)):
-    lines = open(f, encoding='utf-8').readlines()
     count = 0
-    for line in lines:
-        try:
-            record = json.loads(line)
-            # Only keep examples that have all 4 fields in output
-            output = record.get("output", "")
-            if all(key in output for key in ["SIMPLE:", "DEEP:", "EXAMPLE:", "CONTEXT:"]):
-                all_examples.append(record)
-                count += 1
-        except:
-            continue
-    book = f.replace("_training_data.jsonl", "")
+    with open(f, encoding='utf-8') as fh:
+        for line in fh:
+            try:
+                record = json.loads(line)
+                output = record.get("output", "")
+                if all(key in output for key in ["SIMPLE:", "DEEP:", "EXAMPLE:", "CONTEXT:"]):
+                    all_examples.append(record)
+                    count += 1
+            except json.JSONDecodeError:
+                continue
+    book = os.path.basename(f).replace("_training_data.jsonl", "")
     print(f"  {book:<35} {count} examples")
 
 # ─── Shuffle to mix books together ────────────────────────────────────────────

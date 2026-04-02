@@ -109,11 +109,25 @@ def analyse_chunk(passage, book_name):
             "prompt": prompt,
             "stream": False,
         }, timeout=300)
-        if response.status_code == 200:
-            return response.json().get("response", "")
+        response.raise_for_status()
+        return response.json().get("response", "")
+    except requests.exceptions.Timeout:
+        return "Error: Model took too long to respond."
+    except requests.exceptions.ConnectionError:
+        return "Error: Could not connect to Ollama."
     except Exception as e:
         return f"Error: {str(e)}"
-    return ""
+
+
+@app.route('/health/ollama', methods=['GET'])
+def health_ollama():
+    try:
+        r = requests.get("http://localhost:11434/api/tags", timeout=3)
+        if r.status_code == 200:
+            return jsonify({"status": "ok"})
+    except Exception:
+        pass
+    return jsonify({"status": "unreachable"}), 503
 
 
 @app.route('/analyse', methods=['POST'])
@@ -121,10 +135,27 @@ def analyse():
     if 'pdf' not in request.files:
         return jsonify({"error": "No PDF uploaded"}), 400
 
-    pdf_file   = request.files['pdf']
-    book_name  = request.form.get('book_name', 'Unknown Book')
-    max_chunks = int(request.form.get('max_chunks', 10))
-    pdf_bytes  = pdf_file.read()
+    pdf_file  = request.files['pdf']
+    book_name = request.form.get('book_name', 'Unknown Book').strip() or 'Unknown Book'
+
+    try:
+        max_chunks = int(request.form.get('max_chunks', 10))
+        if max_chunks < 1:
+            max_chunks = 1
+        elif max_chunks > 100:
+            max_chunks = 100
+    except (ValueError, TypeError):
+        return jsonify({"error": "max_chunks must be a number between 1 and 100"}), 400
+
+    # Check Ollama is reachable before processing
+    try:
+        ping = requests.get("http://localhost:11434/api/tags", timeout=3)
+        if ping.status_code != 200:
+            raise ConnectionError()
+    except Exception:
+        return jsonify({"error": "Ollama is not running. Start it with: ollama serve"}), 503
+
+    pdf_bytes = pdf_file.read()
 
     try:
         text   = extract_text(io.BytesIO(pdf_bytes))

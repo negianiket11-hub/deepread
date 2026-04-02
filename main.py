@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 # ─────────────────────────────────────────────────────────────────────────────
 
 PDF_PATH   = "orwell1984.pdf"
-API_KEY    = os.getenv("ANTHROPIC_API_KEY")  # set this in your environment
+API_KEY    = os.getenv("ANTHROPIC_API_KEY")   # set this in your environment before running
 MODEL      = "claude-haiku-4-5-20251001"
 MIN_WORDS  = 100
 MAX_WORDS  = 250
@@ -160,7 +160,7 @@ def chunk_text(text):
 
 # ─── EXPLAIN CHUNK ────────────────────────────────────────────────────────────
 
-client = anthropic.Anthropic(api_key=API_KEY)
+client = None  # initialised in main() after API key check
 
 
 def explain_chunk(index, chunk, book_title):
@@ -254,6 +254,16 @@ def save_training_data(chunks, explanations, book_title, pdf_path):
 # ─── MAIN ─────────────────────────────────────────────────────────────────────
 
 def main():
+    global client
+
+    if not API_KEY:
+        print("ERROR: ANTHROPIC_API_KEY environment variable is not set.")
+        print("  Windows: set ANTHROPIC_API_KEY=sk-ant-...")
+        print("  Mac/Linux: export ANTHROPIC_API_KEY=sk-ant-...")
+        sys.exit(1)
+
+    client = anthropic.Anthropic(api_key=API_KEY)
+
     pdf_path = sys.argv[1] if len(sys.argv) > 1 else PDF_PATH
 
     if not os.path.exists(pdf_path):
@@ -280,6 +290,9 @@ def main():
         print("\nExtracting text...")
         text   = extract_text(pdf_path)
         chunks = chunk_text(text)
+        if not chunks:
+            print("ERROR: No text chunks could be extracted from this PDF.")
+            sys.exit(1)
         avg_w  = sum(len(c.split()) for c in chunks) // len(chunks)
         cost   = len(chunks) * 0.0019
         mins   = len(chunks) / RATE_LIMIT

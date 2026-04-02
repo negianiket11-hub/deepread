@@ -53,8 +53,9 @@ def format_example(ex):
     user   = f"Book: {ex.get('book', 'Unknown')}\n\nExplain this passage:\n{ex['input']}"
     asst   = ex['output']
 
+    # ChatML format — matches Qwen2.5 and the Modelfile template
     return {
-        "text": f"<|system|>\n{system}\n<|user|>\n{user}\n<|assistant|>\n{asst}<|end|>"
+        "text": f"<|im_start|>system\n{system}<|im_end|>\n<|im_start|>user\n{user}<|im_end|>\n<|im_start|>assistant\n{asst}<|im_end|>"
     }
 
 formatted = [format_example(ex) for ex in examples]
@@ -75,7 +76,7 @@ print(formatted[0]['text'][:400])
 """
 
 
-# ─── CELL 5: Load Base Model (LLaMA 3.2 3B) ──────────────────
+# ─── CELL 5: Load Base Model (Qwen2.5 1.5B) ──────────────────
 
 """
 from unsloth import FastLanguageModel
@@ -84,7 +85,7 @@ import torch
 MAX_SEQ_LENGTH = 2048
 
 model, tokenizer = FastLanguageModel.from_pretrained(
-    model_name   = "unsloth/Llama-3.2-3B-Instruct-bnb-4bit",
+    model_name   = "unsloth/Qwen2.5-1.5B-Instruct-bnb-4bit",
     max_seq_length = MAX_SEQ_LENGTH,
     dtype          = None,
     load_in_4bit   = True,
@@ -178,7 +179,8 @@ would arrest anyone who showed disloyalty. He kept his face neutral,
 his thoughts carefully blank.
 '''
 
-prompt = f"<|system|>\nYou are an expert at explaining complex and dense books deeply and simply. Given a passage, explain it with: a simple explanation, deep analysis, real-world example, and its context in the book.\n<|user|>\nBook: 1984\n\nExplain this passage:\n{test_passage}\n<|assistant|>\n"
+# ChatML format — must match the format used in Cell 4
+prompt = f"<|im_start|>system\nYou are an expert at explaining complex and dense books deeply and simply. Given a passage, explain it with: a simple explanation, deep analysis, real-world example, and its context in the book.<|im_end|>\n<|im_start|>user\nBook: 1984\n\nExplain this passage:\n{test_passage}<|im_end|>\n<|im_start|>assistant\n"
 
 inputs = tokenizer(prompt, return_tensors="pt").to("cuda")
 
