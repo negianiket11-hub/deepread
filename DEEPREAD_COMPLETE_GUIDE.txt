@@ -1,0 +1,3520 @@
+================================================================================
+  DEEPREAD — COMPLETE PROJECT GUIDE
+  Everything You Need to Know: Project, Concepts, and Interview Preparation
+================================================================================
+
+Written for: Aniket Negi
+Purpose: Full technical understanding of the DeepRead project + interview prep
+Covers: Project walkthrough, concept deep dives, 100+ interview Q&A
+
+================================================================================
+TABLE OF CONTENTS
+================================================================================
+
+PART 1 — PROJECT OVERVIEW
+  1.1  What is DeepRead?
+  1.2  Why Build It This Way?
+  1.3  The Four-Layer Analysis Format
+  1.4  Full System Architecture
+
+PART 2 — DATA GENERATION PIPELINE
+  2.1  Knowledge Distillation Explained
+  2.2  Book Selection Strategy
+  2.3  PDF Text Extraction (fitz / pdfplumber)
+  2.4  The Chunking Algorithm
+  2.5  The Claude Haiku Prompt
+  2.6  Rate Limiting
+  2.7  Parallel Processing
+  2.8  Progress Saving and Resume
+  2.9  Training Data Format
+
+PART 3 — MODEL TRAINING
+  3.1  Why Qwen2.5-1.5B?
+  3.2  What is a Transformer?
+  3.3  What is Fine-Tuning?
+  3.4  LoRA — Low-Rank Adaptation (full explanation)
+  3.5  QLoRA — Adding Quantization
+  3.6  The Chat Template
+  3.7  Training Configuration Explained
+  3.8  Every Training Error and Fix
+  3.9  SFTTrainer and Unsloth
+
+PART 4 — MODEL DEPLOYMENT
+  4.1  Merging the LoRA Adapter
+  4.2  GGUF Format Explained
+  4.3  Quantization Types (Q4_K_M)
+  4.4  Ollama and the Modelfile
+  4.5  Inference Parameters Explained
+
+PART 5 — APPLICATION DEVELOPMENT
+  5.1  Flask Backend Architecture
+  5.2  The Chunking Algorithm (App Version)
+  5.3  The SSE Bug and Fix
+  5.4  React Frontend Architecture
+  5.5  The parseAnalysis Bug and Fix
+  5.6  PDF Export with jsPDF
+  5.7  CSS Design Decisions
+
+PART 6 — BUGS AND FIXES
+  6.1  API Key Exposure (GitHub Push Protection)
+  6.2  max_chunks Vulnerability
+  6.3  Unused State Variables
+  6.4  Hardcoded Absolute Paths
+  6.5  Chat Template Mismatch
+  6.6  File Handle Not Closed
+  6.7  Bare Except Clause
+  6.8  ZeroDivisionError on Empty PDF
+
+PART 7 — PROJECT STATISTICS AND RESULTS
+
+PART 8 — INTERVIEW QUESTIONS AND ANSWERS
+  Section A: Project-Specific Questions
+  Section B: Knowledge Distillation
+  Section C: LoRA and QLoRA
+  Section D: Quantization
+  Section E: LLM Training Concepts
+  Section F: System Design
+  Section G: Python and Backend
+  Section H: React and Frontend
+  Section I: General ML / AI
+  Section J: Behavioural / Story Questions
+
+================================================================================
+PART 1 — PROJECT OVERVIEW
+================================================================================
+
+--------------------------------------------------------------------------------
+1.1  WHAT IS DEEPREAD?
+--------------------------------------------------------------------------------
+
+DeepRead is an AI-powered book explanation system. You upload any PDF book,
+and it gives you a structured four-layer analysis of each passage:
+
+  SIMPLE  : Plain-language summary. What does this actually say?
+  DEEP    : Philosophical, thematic, or psychological analysis. What does it mean?
+  EXAMPLE : A modern real-world analogy that makes the idea click.
+  CONTEXT : How this passage fits into the book's larger themes.
+
+The system runs 100% locally on your laptop — no cloud, no API fees, no internet
+required during use. A custom fine-tuned language model (~1.6 GB) runs on your
+CPU via Ollama.
+
+The full stack:
+  - Python scripts for data generation and model training
+  - Flask API for the backend
+  - React (Vite) for the frontend
+  - A fine-tuned Qwen2.5-1.5B model quantized to GGUF format
+  - Ollama for local model serving
+
+--------------------------------------------------------------------------------
+1.2  WHY BUILD IT THIS WAY?
+--------------------------------------------------------------------------------
+
+The naive approach: "Just call GPT-4 or Claude for every passage."
+
+Problems with that:
+  1. Cost: Explaining 200 passages per book × 40 books = 8,000 API calls.
+     At even $0.01/call that is $80 for data generation, and ONGOING cost for
+     every user query in the app.
+  2. Dependency: App breaks if the API is down or if you change your plan.
+  3. Privacy: The book content is sent to a third-party server.
+  4. Speed: Network round-trip for every passage.
+  5. Consistency: GPT-4 doesn't reliably produce SIMPLE:/DEEP:/EXAMPLE:/CONTEXT:
+     format on every single query — it sometimes adds preamble, reformats sections,
+     or ignores the structure.
+
+The solution: Knowledge distillation.
+  - Use Claude Haiku ONCE to generate training data (one-time cost: ~$16)
+  - Train a small model to imitate that output
+  - Deploy the small model locally — runs free forever
+
+This is the same approach used by Meta (Llama), Microsoft (Phi), and Mistral
+to build efficient small models. You used an industry technique.
+
+--------------------------------------------------------------------------------
+1.3  THE FOUR-LAYER ANALYSIS FORMAT
+--------------------------------------------------------------------------------
+
+The SIMPLE/DEEP/EXAMPLE/CONTEXT format was designed deliberately.
+
+SIMPLE answers: "I don't understand the words. What is happening?"
+  - Uses the simplest possible language
+  - Describes the literal events or statements
+  - 2-3 sentences
+
+DEEP answers: "I understand the words but what is the author really saying?"
+  - Explores subtext, metaphor, philosophical implications
+  - Connects to intellectual traditions or historical context
+  - 3-4 sentences — the richest section
+
+EXAMPLE answers: "This is too abstract. Give me something I can feel."
+  - Modern, relatable analogy from everyday life
+  - The word "modern" is key — avoids classical analogies that are
+    themselves complex
+  - Usually 1-2 sentences but vivid
+
+CONTEXT answers: "How does this fit in the book as a whole?"
+  - Connects the passage to recurring themes
+  - Points forward or backward to other moments in the book
+  - 1-2 sentences — the most concise section
+
+This structure forces the reader through four modes of understanding:
+literal → analytical → emotional → contextual. Each builds on the last.
+
+--------------------------------------------------------------------------------
+1.4  FULL SYSTEM ARCHITECTURE — EVERY COMPONENT EXPLAINED IN DEPTH
+--------------------------------------------------------------------------------
+
+There are two completely separate pipelines in this project. The TRAINING PIPELINE
+runs once (it took days of work) and produces the AI model. The INFERENCE PIPELINE
+runs every time a user uploads a book in the app. Think of training like building
+a brain, and inference like using that brain to answer questions.
+
+════════════════════════════════════════════════════════════════════════════════
+TRAINING PIPELINE  (done once, produces the AI model)
+════════════════════════════════════════════════════════════════════════════════
+
+  40 Book PDFs
+       |
+       v  [main.py — fitz + PyMuPDF]
+  Text extraction + cleaning + chunking
+       |
+       v  [main.py — Claude Haiku API, 5 parallel workers]
+  30,361 training examples (JSONL files per book)
+       |
+       v  [merge.py]
+  training_data_final.jsonl (single shuffled file, 81 MB)
+       |
+       v  [colab_train.py — Kaggle T4 GPU, Unsloth, QLoRA]
+  book_explainer_qwen/ (LoRA adapter, ~85 MB)
+       |
+       v  [merge_model.py]
+  book_explainer_merged/ (full model, ~3 GB)
+       |
+       v  [llama.cpp convert_hf_to_gguf.py]
+  book_explainer.gguf (1.6 GB, Q4_K_M quantized)
+       |
+       v  [Modelfile + ollama create]
+  book-explainer (Ollama model, ready to serve)
+
+────────────────────────────────────────────────────────────────────────────────
+STEP 1:  40 Book PDFs
+────────────────────────────────────────────────────────────────────────────────
+
+What it is:
+  The raw input — 40 books in PDF format. These are the books the model will
+  learn to explain. Examples: 1984 by Orwell, Meditations by Marcus Aurelius,
+  Siddhartha by Hesse, Crime and Punishment by Dostoevsky, etc.
+
+What is a PDF?
+  PDF stands for Portable Document Format. It was invented by Adobe in 1993.
+  It is a FILE FORMAT for documents that look the same regardless of what
+  computer or printer renders them. PDFs store content as a series of drawing
+  instructions: "draw character 'W' at position (72, 144)" rather than as
+  flowing text. This makes them great for printing but tricky for extracting
+  text programmatically — you have to reverse-engineer the layout to get
+  meaningful sentences back.
+
+Why PDFs and not plain text files?
+  Most books available for free (via Project Gutenberg) come as PDFs or ePub.
+  PDFs are the most universal format. The challenge of extracting clean text
+  from PDFs is a core engineering problem that had to be solved.
+
+────────────────────────────────────────────────────────────────────────────────
+STEP 2:  main.py — fitz + PyMuPDF  →  Text extraction, cleaning, chunking
+────────────────────────────────────────────────────────────────────────────────
+
+What is main.py?
+  A Python script that automates the entire data generation process for a single
+  book. You run it on a PDF file, it extracts the text, splits it into passages,
+  sends each passage to the Claude Haiku API for explanation, and saves the
+  results as a training data file.
+
+What is fitz?
+  "fitz" is the Python import name for the library PyMuPDF. The name "fitz"
+  comes from MuPDF — the underlying C library it wraps — combined with a
+  historical naming convention. You install it with "pip install pymupdf" but
+  import it as "import fitz". It is a binding (a Python wrapper) around the
+  MuPDF library written in C, which is why it is very fast.
+
+What is PyMuPDF?
+  PyMuPDF is a Python library for reading and manipulating PDF files. "Mu"
+  refers to MuPDF (the core library). It provides:
+  - doc = fitz.open("book.pdf")  →  opens the PDF
+  - page.get_text()              →  extracts all text from a page as a string
+  - doc.metadata                 →  access title, author, creation date
+  - page by page iteration       →  process large PDFs without loading all at once
+
+  Why fitz over other PDF libraries?
+  There are several Python PDF libraries:
+    fitz/PyMuPDF:  fastest, best for text-heavy books, metadata access
+    pdfplumber:    better for tables and complex layouts, cleaner spacing
+    pdfminer:      lower-level, very thorough but complex API
+    pypdf2/pypdf:  simpler but misses text in complex layouts
+
+  fitz was chosen for the training pipeline because it is 3-5x faster than
+  alternatives and handles the metadata (book title extraction) cleanly.
+
+What is "text extraction"?
+  The process of taking the PDF's internal drawing instructions and reconstructing
+  a human-readable string of text from them. fitz does this with page.get_text()
+  which returns something like:
+    "Winston Smith walked to the telescreen.\nHe knew he was being watched..."
+  The \n characters represent line breaks from the original page layout.
+
+What is "cleaning"?
+  After extraction, the raw text has artifacts:
+    - Page numbers on their own line: "47" between paragraphs
+    - Project Gutenberg headers on every 10th page
+    - Multiple consecutive blank lines
+    - Hyphens from end-of-line word breaks: "be-\ncome"
+  Cleaning is running regex (regular expression) substitutions to remove these
+  artifacts. A regular expression is a pattern language for finding and replacing
+  text — e.g., the pattern \n\s*\d{1,4}\s*\n matches "newline, optional spaces,
+  1-4 digit number, optional spaces, newline" which is exactly what a standalone
+  page number looks like.
+
+What is "chunking"?
+  Books are 80,000-200,000 words long. You cannot send an entire book to an AI
+  model at once (models have a maximum input size called the context window).
+  Chunking splits the book into smaller passages of 150-250 words each.
+  Each chunk becomes one training example.
+
+  The challenge: split at natural boundaries, not mid-sentence.
+  A chunk that ends "...and the thought police would ar-" is meaningless.
+  The chunking algorithm respects paragraph boundaries first, then falls back
+  to sentence boundaries.
+
+────────────────────────────────────────────────────────────────────────────────
+STEP 3:  Claude Haiku API, 5 parallel workers  →  30,361 training examples
+────────────────────────────────────────────────────────────────────────────────
+
+What is the Claude Haiku API?
+  Claude Haiku is one of Anthropic's language models — the fastest and cheapest
+  in the Claude family. "Haiku" is the small/fast tier; "Sonnet" is the medium
+  tier; "Opus" is the most powerful.
+
+  An API (Application Programming Interface) is a way for software to communicate
+  with another software over the internet. Anthropic's API allows you to send a
+  text prompt to Claude and receive a text response, programmatically (from code),
+  without using the claude.ai website.
+
+  You call it like this:
+    response = client.messages.create(
+        model="claude-haiku-4-5-20251001",
+        max_tokens=800,
+        messages=[{"role": "user", "content": your_prompt}]
+    )
+  And receive the explanation as response.content[0].text.
+
+  Claude was chosen as the "teacher" model because:
+    - It follows structured output instructions reliably
+    - Haiku is very cheap (~$0.0008 per 1K output tokens)
+    - For 30,361 examples the total cost was ~$16
+    - GPT-4 or Claude Sonnet would have cost $200-500 for the same data
+
+What are "5 parallel workers"?
+  A "worker" is a thread — a line of execution in Python that can run
+  concurrently with other threads.
+
+  Sequential processing: send request 1, wait for response, send request 2,
+  wait, send request 3... At 40 requests/minute this takes forever.
+
+  Parallel workers: send request 1, 2, 3, 4, 5 all at the same time. While
+  waiting for request 1's response, requests 2-5 are also being processed by
+  Claude's servers. This multiplies throughput without violating rate limits
+  because the TOTAL rate across all workers is still capped at 40/minute by
+  the shared RateLimiter class.
+
+  Python's ThreadPoolExecutor manages this. You give it a pool of 5 threads
+  and a list of tasks; it distributes the tasks across the threads automatically.
+
+What is a training example?
+  One input-output pair that teaches the model one thing. For this project:
+    INPUT:  A 150-250 word passage from a book
+    OUTPUT: The structured explanation (SIMPLE:/DEEP:/EXAMPLE:/CONTEXT:)
+
+  30,361 of these pairs = the model sees 30,361 examples of "here is a book
+  passage, here is what a good explanation looks like." After seeing enough
+  examples, it learns the pattern.
+
+What is JSONL format?
+  JSONL stands for JSON Lines. It is a file format where each line is a
+  separate, complete JSON object.
+
+  JSON (JavaScript Object Notation) looks like:
+    {"name": "Aniket", "age": 22, "city": "Delhi"}
+  It is a standard way to represent structured data as text.
+
+  JSONL = one JSON object per line, no commas between them:
+    {"input": "passage 1...", "output": "SIMPLE: ...", "book": "1984"}
+    {"input": "passage 2...", "output": "SIMPLE: ...", "book": "1984"}
+    {"input": "passage 3...", "output": "SIMPLE: ...", "book": "Meditations"}
+
+  Why JSONL over regular JSON?
+    - You can read it line by line without loading the entire file into memory
+    - Great for large datasets (81 MB would be slow to parse as one JSON array)
+    - Each line is independently valid — if line 5000 is corrupted, lines 1-4999
+      are still readable
+
+────────────────────────────────────────────────────────────────────────────────
+STEP 4:  merge.py  →  training_data_final.jsonl (single shuffled file, 81 MB)
+────────────────────────────────────────────────────────────────────────────────
+
+What is merge.py?
+  After running main.py on each of the 40 books, you have 40 separate JSONL files:
+    1984_training_data.jsonl          (800 examples)
+    Meditations_training_data.jsonl   (600 examples)
+    Siddhartha_training_data.jsonl    (400 examples)
+    ... and 37 more
+
+  merge.py combines all 40 files into one single file: training_data_final.jsonl.
+
+Why merge?
+  The training algorithm needs all examples in one file. It also needs them
+  SHUFFLED — randomly mixed so consecutive examples come from different books.
+
+Why shuffle?
+  If the model trains on all 800 examples from 1984 consecutively, then all 600
+  from Meditations, it starts to "forget" 1984 patterns while learning Meditations
+  patterns. This is called catastrophic forgetting. When examples from all 40 books
+  are interleaved, every training batch contains a mix — the model must learn
+  patterns that work across ALL books simultaneously, forcing generalization.
+
+What is 81 MB?
+  MB = megabytes. 81 MB is the file size of training_data_final.jsonl.
+  For reference: 1 MB ≈ 500 pages of plain text. 81 MB ≈ 40,500 pages.
+  This is manageable — it fits easily in RAM on any modern computer.
+
+────────────────────────────────────────────────────────────────────────────────
+STEP 5:  colab_train.py — Kaggle T4 GPU, Unsloth, QLoRA  →  LoRA adapter
+────────────────────────────────────────────────────────────────────────────────
+
+What is colab_train.py?
+  A Python script containing the fine-tuning code for the model. It was designed
+  to be pasted cell-by-cell into a Kaggle notebook (an online Python environment
+  that gives you free access to a GPU).
+
+What is Kaggle?
+  Kaggle is a website (owned by Google) that data scientists use for machine
+  learning competitions and datasets. They offer a FREE Jupyter Notebook
+  environment with GPU access — specifically the NVIDIA T4 GPU with 16 GB of
+  video RAM. You get 30 GPU hours per week for free. This is what was used to
+  train the model.
+
+What is Google Colab?
+  Similar to Kaggle — an online Jupyter Notebook environment with free GPU access.
+  Colab's free tier has less reliable GPU availability. Kaggle's T4 was more
+  consistently available, which is why Kaggle was used.
+
+What is a Jupyter Notebook?
+  An interactive Python environment where you write and run code in "cells" —
+  small blocks that you execute one at a time. Results appear immediately below
+  each cell. Popular for data science and ML because you can inspect intermediate
+  results without running the entire script from scratch.
+
+What is a GPU?
+  GPU = Graphics Processing Unit. Originally designed for rendering video game
+  graphics, GPUs turned out to be excellent for machine learning because they
+  can perform thousands of mathematical operations simultaneously (parallel
+  computation). A modern GPU has 2,000-10,000+ cores running at once.
+
+  A CPU (Central Processing Unit, your laptop's main chip) has 4-16 cores
+  and is designed for sequential, complex logic. A GPU has thousands of simpler
+  cores and is designed for parallel, repetitive math.
+
+  Training a neural network is essentially millions of matrix multiplications
+  (parallel math) — exactly what GPUs are designed for.
+
+What is the NVIDIA T4?
+  The T4 is a professional GPU made by NVIDIA, the dominant GPU manufacturer for
+  AI workloads. Specifications:
+    - 2,560 CUDA cores (parallel processing units)
+    - 16 GB GDDR6 VRAM (video memory — where the model lives during training)
+    - 65 TFLOPS FP16 performance (65 trillion 16-bit operations per second)
+    - Released 2018, but still widely used for inference and fine-tuning
+
+  VRAM is the critical constraint. The model's weights, gradients, optimizer
+  states, and activations must all fit in 16 GB simultaneously during training.
+  The QLoRA technique was specifically chosen because it makes a 1.5B parameter
+  model fit in ~4 GB of VRAM (leaving 12 GB for everything else).
+
+What is VRAM vs RAM?
+  RAM (Random Access Memory): your computer's main memory where programs run.
+  Your laptop has 12 GB RAM.
+  VRAM (Video RAM): memory on the GPU card, separate from RAM. The GPU can only
+  process data that is in VRAM. Moving data from RAM to VRAM is a bottleneck.
+  Model training requires the model AND training data to be in VRAM simultaneously.
+
+What is Unsloth?
+  Unsloth is an open-source Python library that makes LoRA fine-tuning 2-5x
+  faster and 70% more memory efficient than using HuggingFace's standard tools.
+  It achieves this by:
+    1. Writing custom CUDA kernels (low-level GPU code) optimized for LoRA ops
+    2. Computing attention more efficiently (FlashAttention-style)
+    3. Better memory management — doesn't keep unnecessary tensors in VRAM
+
+  CUDA (Compute Unified Device Architecture) is NVIDIA's programming platform
+  for running code on their GPUs. Custom CUDA kernels = hand-optimized GPU code
+  that is faster than the generic PyTorch implementation.
+
+What is QLoRA?
+  QLoRA = Quantized LoRA. Combines two memory-saving techniques:
+    1. LoRA (Low-Rank Adaptation) — instead of training all 1.5B weights,
+       add tiny "adapter" matrices (15M parameters) and train only those
+    2. Quantization — compress the frozen base model from 32-bit floats to
+       4-bit integers, reducing its memory footprint by 8x
+
+  Without QLoRA: training Qwen2.5-1.5B would need ~30 GB VRAM.
+  With QLoRA: training fits in ~4-6 GB VRAM. Feasible on the free T4.
+
+What is the LoRA adapter?
+  The output of training. It is NOT a complete model — it is a small set of
+  matrices (the A and B matrices from LoRA, ~85 MB total) that encode what the
+  model learned. Think of it as a "patch" or "plugin" that modifies the base
+  model's behavior when applied on top of it.
+
+  Stored as: book_explainer_qwen/ folder with:
+    adapter_config.json         — metadata (rank, alpha, which layers were adapted)
+    adapter_model.safetensors   — the actual learned weights (~82 MB)
+    tokenizer files             — vocabulary files (copied from base model)
+
+What is safetensors format?
+  A safe, fast file format for storing neural network weights (tensors).
+  Created by HuggingFace as a safer alternative to PyTorch's .pt/.pkl format.
+  ".pt" files execute Python code on load (security risk!). ".safetensors" files
+  are pure data — cannot execute malicious code.
+
+────────────────────────────────────────────────────────────────────────────────
+STEP 6:  merge_model.py  →  book_explainer_merged/ (full model, ~3 GB)
+────────────────────────────────────────────────────────────────────────────────
+
+What is merge_model.py?
+  A Python script that mathematically merges the LoRA adapter INTO the base model,
+  producing a single unified model file.
+
+Why merge?
+  After training, you have two objects:
+    - Base model: Qwen2.5-1.5B (1.5B parameters, unchanged, frozen)
+    - LoRA adapter: small A and B matrices (15M parameters, learned)
+
+  At inference (when using the model), each transformer layer computes:
+    output = (W_base × input) + (A × B × input)
+  This is two separate matrix multiplications per layer — slightly slower
+  and requires loading both files.
+
+  After merging, each layer's weight becomes:
+    W_merged = W_base + (A × B)
+  This collapses into a single matrix multiplication:
+    output = W_merged × input
+
+  Faster inference, single file, same mathematical result.
+
+What is a matrix multiplication?
+  A matrix is a 2D grid of numbers. Matrix multiplication is a mathematical
+  operation that combines two matrices to produce a third.
+  For a 2048×2048 weight matrix, this means 2048×2048 = 4.2 million multiply-add
+  operations per forward pass through one layer.
+  Neural networks are essentially chains of matrix multiplications — this is
+  why GPUs (optimized for parallel math) are so important.
+
+What is in book_explainer_merged/?
+  A standard HuggingFace model directory:
+    config.json              — model architecture (number of layers, dimensions, etc.)
+    model.safetensors        — all weight tensors (~3 GB, merged Qwen + LoRA)
+    tokenizer.json           — the vocabulary (all 150,000+ tokens the model knows)
+    tokenizer_config.json    — tokenizer settings (chat template, special tokens)
+    generation_config.json   — default generation parameters (temperature, etc.)
+
+  This is a "full model" in HuggingFace format — the standard way to store and
+  share models. You can load it with:
+    model = AutoModelForCausalLM.from_pretrained("book_explainer_merged/")
+
+────────────────────────────────────────────────────────────────────────────────
+STEP 7:  llama.cpp convert_hf_to_gguf.py  →  book_explainer.gguf (1.6 GB)
+────────────────────────────────────────────────────────────────────────────────
+
+What is llama.cpp?
+  llama.cpp is an open-source project (by Georgi Gerganov) that implements
+  LLM inference in pure C++. "C++" is a compiled, low-level programming language
+  that runs faster than Python. llama.cpp can run language models efficiently on
+  CPUs — no GPU required.
+
+  It invented the GGUF file format and provides tools to:
+    - Convert HuggingFace models to GGUF
+    - Quantize models to 2/3/4/5/6/8-bit precision
+    - Run models efficiently on CPU (and GPU)
+
+  Before llama.cpp (2023), running a language model locally required:
+    - A Python environment with PyTorch (~5 GB installation)
+    - A GPU with 24+ GB VRAM
+    - A PhD in ML to set up
+  After llama.cpp: you download one binary and run it. It changed everything.
+
+What is convert_hf_to_gguf.py?
+  A Python script included with llama.cpp that:
+    1. Reads the HuggingFace model directory (config.json, model.safetensors)
+    2. Converts the weight tensors to GGUF format with quantization
+    3. Writes a single .gguf file
+
+  Command used:
+    python llama.cpp/convert_hf_to_gguf.py book_explainer_merged/ \
+        --outfile book_explainer.gguf \
+        --outtype q4_k_m
+
+What is GGUF?
+  GGUF = GPT-Generated Unified Format. A binary file format designed for
+  efficient local LLM storage and inference.
+
+  Key properties:
+    1. Self-contained: ONE file contains weights, tokenizer, model architecture,
+       and generation config. No separate config.json, tokenizer files, etc.
+    2. Memory-mapped: the OS loads only the parts of the file that are actively
+       being used. You don't need to load all 1.6 GB into RAM before starting.
+       The model can run in less RAM than its file size.
+    3. Quantization built-in: the file stores weights at reduced precision (4-bit)
+       with all the metadata needed to dequantize on the fly during inference.
+    4. Cross-platform: same .gguf file works on Windows, Mac, Linux, ARM, x86.
+    5. No Python/PyTorch required to run: llama.cpp is a C++ binary.
+
+  Supported by: Ollama, LM Studio, GPT4All, Jan, Continue, and dozens of other tools.
+
+What is Q4_K_M quantization?
+  This is the specific quantization scheme used.
+
+  Q = Quantized (using integer approximations instead of full floating-point)
+  4 = 4 bits per weight (instead of 16 or 32 bits)
+  K = K-quants (a smarter quantization algorithm that groups weights into blocks)
+  M = Medium (the quality level of the scale factor quantization — between S=small and L=large)
+
+  How it works:
+    - Weights are grouped into blocks of 32
+    - Within each block: find the min and max value
+    - Map all 32 values to integers 0-15 (4 bits can represent 16 values: 0 to 15)
+    - Store: 32 × 4-bit integers + 1 float16 scale + 1 float16 offset per block
+    - Memory per block: 32 × 0.5 + 2 + 2 = 20 bytes (vs 32 × 4 = 128 bytes original)
+    - Compression ratio: 128/20 = 6.4x
+
+  Why 4-bit and not 1-bit or 2-bit?
+    2-bit has only 4 possible values per weight — too coarse, quality degrades badly.
+    4-bit (16 possible values) is the sweet spot: huge compression, minimal quality loss.
+    This has been empirically validated across hundreds of models — Q4_K_M is the
+    default recommendation for a reason.
+
+  Size comparison for this model:
+    float32 (original): 1.5B × 4 bytes = 6.0 GB
+    float16:            1.5B × 2 bytes = 3.0 GB
+    Q4_K_M (used):      1.5B × ~1.1 bytes = 1.6 GB
+
+────────────────────────────────────────────────────────────────────────────────
+STEP 8:  Modelfile + ollama create  →  book-explainer (Ollama model)
+────────────────────────────────────────────────────────────────────────────────
+
+What is Ollama?
+  Ollama is an open-source application that makes running AI models locally as
+  simple as running "ollama run llama3". It:
+    - Manages model files (stores them in ~/.ollama/models)
+    - Runs as a background service (ollama serve)
+    - Exposes a REST API on port 11434 (your Flask backend calls this)
+    - Handles context management for multi-turn conversations
+    - Works on Windows, Mac, and Linux
+    - Uses llama.cpp internally for the actual inference
+
+  Without Ollama, running a model requires writing custom C++/Python code to
+  load the GGUF file, manage the context window, handle tokenization, etc.
+  Ollama packages all of that complexity into a simple API.
+
+What is a port?
+  A port is a number (0-65535) that identifies a specific process on a computer
+  for network communication. Think of it like an apartment number — the IP address
+  is the building, the port is the specific apartment.
+
+  Common ports:
+    80   — HTTP websites
+    443  — HTTPS websites
+    5000 — Flask (by convention for development)
+    5173 — Vite (React's development server, auto-assigned)
+    11434 — Ollama (always uses this port)
+
+  When Flask calls "http://localhost:11434/api/generate", it is:
+    - localhost = "this same computer" (IP address 127.0.0.1)
+    - 11434 = "the Ollama service running on this computer"
+    - /api/generate = "the specific endpoint I want to call"
+
+What is the Modelfile?
+  A configuration file that tells Ollama how to set up a model. Like a Dockerfile
+  for models. Key instructions:
+
+    FROM ./book_explainer.gguf
+      — "load this GGUF file as the base"
+
+    SYSTEM "You are an expert at explaining..."
+      — The system prompt prepended to every conversation. This is the model's
+        "identity" — it always sees this before any user query, priming it to
+        think in the framework of book explanation.
+
+    TEMPLATE """<|im_start|>system ... """
+      — The exact conversation format. MUST match the training format (ChatML).
+        {{ .System }} and {{ .Prompt }} are replaced by Ollama at runtime.
+
+    PARAMETER temperature 0.7
+      — Controls randomness (0 = deterministic, 1 = very random, 0.7 = balanced)
+
+    PARAMETER top_p 0.9
+      — Only consider tokens whose cumulative probability reaches 90%. Prevents
+        rare/wrong tokens from being selected.
+
+    PARAMETER num_predict 400
+      — Maximum 400 tokens to generate (~300 words). Enough for 4 sections.
+
+    PARAMETER stop "<|im_end|>"
+      — Stop generating when this token appears (end of model's response turn).
+
+What is "ollama create book-explainer -f Modelfile"?
+  This command registers the model in Ollama's system:
+    - Reads the Modelfile
+    - Copies/links the GGUF file into Ollama's model storage
+    - Creates a model named "book-explainer" that can be called via the API
+  After this: curl http://localhost:11434/api/generate -d '{"model":"book-explainer","prompt":"..."}'
+  gives you the model's response.
+
+════════════════════════════════════════════════════════════════════════════════
+INFERENCE PIPELINE  (every time a user uploads a book)
+════════════════════════════════════════════════════════════════════════════════
+
+  User's browser
+       |  PDF file upload
+       v
+  React frontend (port 5173)
+       |  POST /analyse (multipart form)
+       v
+  Flask backend (port 5000)  ←—  pdfplumber extracts text
+       |  REST API call       ←—  text chunked into 150-250 word passages
+       v
+  Ollama (port 11434)        ←—  book-explainer model loaded in memory
+       |  JSON response
+       v
+  Flask backend              ←—  response collected per chunk
+       |  JSON array of results
+       v
+  React frontend             ←—  parseAnalysis extracts 4 sections
+       |
+       v
+  Side-by-side reader display
+       |  (optional)
+       v
+  jsPDF export
+
+────────────────────────────────────────────────────────────────────────────────
+STEP 1:  User's browser  →  PDF file upload
+────────────────────────────────────────────────────────────────────────────────
+
+What is "the browser"?
+  Google Chrome, Firefox, Edge, or Safari — the application you use to browse
+  the internet. The entire user interface of DeepRead runs INSIDE the browser
+  as a React application loaded from http://localhost:5173.
+
+What happens when the user selects a PDF?
+  1. User clicks the upload zone (a styled <div> in React)
+  2. JavaScript calls fileInputRef.current.click() — programmatically triggers
+     the hidden <input type="file"> element
+  3. The OS file picker dialog opens
+  4. User selects a PDF file
+  5. The browser's onChange event fires with the selected File object
+  6. React stores the File object in state (setPdfFile(file))
+  7. The PDF is NOT sent anywhere yet — it just lives in the browser's memory
+
+  The File object is a browser API that represents a file selected by the user.
+  It contains: name, size, type, and the raw binary data of the file.
+  The binary data never leaves the user's computer until the form is submitted.
+
+────────────────────────────────────────────────────────────────────────────────
+STEP 2:  React frontend (port 5173)  →  POST /analyse (multipart form)
+────────────────────────────────────────────────────────────────────────────────
+
+What is React?
+  React is a JavaScript library (created by Facebook/Meta in 2013) for building
+  user interfaces. Instead of directly manipulating the HTML page (DOM), React
+  lets you describe what the UI SHOULD look like based on the current data
+  (state), and React figures out the minimum DOM changes needed to get there.
+
+  Core concept — components: React apps are built from reusable UI blocks
+  called components. Each component has:
+    - State: its own data that can change (useState)
+    - JSX: an HTML-like syntax to describe what to render
+    - Event handlers: functions that run on user interactions (onClick, onChange)
+
+What is Vite?
+  Vite (French for "fast") is the build tool and development server used to
+  run the React application. During development, Vite serves each JavaScript
+  file individually to the browser using native ES modules — no bundling step
+  needed. This makes the development server start instantly and hot-reloads
+  (updates the browser without full refresh) in milliseconds when you save a file.
+
+  When you run "npm run dev", Vite starts a development server on port 5173.
+  Opening http://localhost:5173 in the browser loads the React app.
+
+What is port 5173?
+  Vite picks 5173 by default (if 5173 is taken, it tries 5174, 5175, etc.).
+  It is just a convention — Vite could be configured to use any port.
+
+What is a POST request?
+  HTTP (HyperText Transfer Protocol) is the language browsers use to communicate
+  with servers. It has several "methods" (verbs):
+    GET    — retrieve data (e.g., loading a webpage)
+    POST   — send data to the server (e.g., submitting a form, uploading a file)
+    PUT    — update existing data
+    DELETE — remove data
+
+  When the user clicks "Analyse Book", the React app creates a POST request
+  to http://localhost:5000/analyse containing the PDF and settings.
+
+What is /analyse?
+  This is the URL "path" (the part after the domain/port). Flask has a route
+  registered at /analyse:
+    @app.route('/analyse', methods=['POST'])
+    def analyse():
+        ...
+  When Flask receives a POST request to /analyse, it executes the analyse()
+  function and returns the result.
+
+What is a multipart form?
+  Multipart form data is the HTTP encoding format used when a form contains
+  file uploads. It splits the request body into multiple "parts":
+    Part 1: name="pdf", content-type="application/pdf", binary data of the file
+    Part 2: name="book_name", content-type="text/plain", "1984"
+    Part 3: name="max_chunks", content-type="text/plain", "10"
+
+  Each part is separated by a "boundary" string. Flask automatically parses
+  this into request.files (for binary file parts) and request.form (for text parts).
+
+  Why multipart? Regular JSON can only contain text. Binary file data (PDFs)
+  cannot be represented in JSON without base64 encoding (which inflates size by 33%).
+  Multipart form data handles binary natively.
+
+What is FormData in JavaScript?
+  FormData is a browser API for constructing multipart form requests:
+    const formData = new FormData()
+    formData.append('pdf', pdfFile)      // binary File object
+    formData.append('book_name', 'Dune') // text string
+    formData.append('max_chunks', '10')  // text string (numbers are auto-converted)
+
+  Then: fetch('http://localhost:5000/analyse', { method: 'POST', body: formData })
+  The browser automatically sets the Content-Type to "multipart/form-data; boundary=..."
+  with a unique boundary string.
+
+────────────────────────────────────────────────────────────────────────────────
+STEP 3:  Flask backend (port 5000)  —  pdfplumber + chunking
+────────────────────────────────────────────────────────────────────────────────
+
+What is Flask?
+  Flask is a Python web framework — a library that handles the infrastructure
+  of receiving HTTP requests and sending responses, so you can focus on writing
+  the actual application logic.
+
+  "Micro" framework: provides only:
+    - URL routing (@app.route)
+    - Request/response handling (request.files, jsonify)
+    - Development server (app.run())
+  Does NOT include: database, authentication, admin panel, etc.
+  You add those yourself as needed.
+
+What is python app.py doing?
+  Starting the Flask web server. Flask listens on port 5000 for incoming HTTP
+  requests. When a request arrives, Flask finds the matching route function,
+  runs it, and returns the response.
+
+  The server runs in a loop: listen → receive request → process → respond → listen.
+  It blocks (runs forever) until you press Ctrl+C.
+
+What is pdfplumber?
+  A Python library for extracting text from PDFs, different from fitz/PyMuPDF.
+  Strengths: handles complex layouts, tables, and multi-column PDFs better.
+  Used in the app instead of fitz because the app receives arbitrary PDFs
+  from users (not just classic novels), so robustness to layout variation matters.
+
+  Key usage:
+    with pdfplumber.open(pdf_bytes) as pdf:
+        for page in pdf.pages:
+            text += page.extract_text() + "\n"
+
+  page.extract_text() returns the text content of a page, attempting to preserve
+  reading order (left-to-right, top-to-bottom).
+
+What is "text chunked into 150-250 word passages"?
+  Same concept as in the training pipeline (see Step 2 of training) but applied
+  to the user's uploaded book at query time. The app needs to split the PDF
+  text into passages before sending them to Ollama for analysis.
+
+  Target: 150-250 words per chunk. This range:
+  - 150 minimum: less than 150 words is too short for meaningful analysis
+  - 250 maximum: more than 250 words produces unfocused explanations
+  - Ends at sentence boundaries: never cuts mid-sentence
+
+────────────────────────────────────────────────────────────────────────────────
+STEP 4:  REST API call  →  Ollama (port 11434)
+────────────────────────────────────────────────────────────────────────────────
+
+What is a REST API?
+  REST (Representational State Transfer) is a style of designing web APIs.
+  REST APIs communicate over HTTP using the standard methods (GET, POST, etc.)
+  and exchange data in JSON format.
+
+  Ollama exposes a REST API:
+    POST http://localhost:11434/api/generate
+    Body: {"model": "book-explainer", "prompt": "...", "stream": false}
+    Response: {"response": "SIMPLE: ...", "done": true, ...}
+
+  Flask calls this API using Python's requests library:
+    response = requests.post("http://localhost:11434/api/generate",
+                             json={"model": MODEL_NAME, "prompt": prompt, "stream": False},
+                             timeout=300)
+
+What is "stream": false?
+  By default, Ollama STREAMS the response — it sends tokens one by one as they
+  are generated (like watching someone type). This produces a series of partial
+  JSON objects: {"response": "S"}, {"response": "SI"}, {"response": "SIM"}, ...
+
+  Setting stream=false tells Ollama to wait until the full response is generated,
+  then send it all at once as one JSON object. Much simpler for the Flask backend
+  to handle (no need to reassemble streaming chunks).
+
+What is "book-explainer model loaded in memory"?
+  Before Ollama can generate a response, it loads the GGUF file from disk into
+  memory (RAM/VRAM). For a 1.6 GB model, this takes 3-10 seconds on first use.
+  After loading, the model stays in memory for subsequent requests — subsequent
+  queries are much faster. This is called "model caching."
+
+  On a CPU (12 GB RAM system), the 1.6 GB model occupies roughly 3-4 GB of RAM
+  (extra overhead for computation buffers). The OS provides the remaining RAM
+  for other processes.
+
+What happens inside Ollama during inference?
+  1. Tokenize the prompt: convert the text to token IDs using the vocabulary
+  2. Embed tokens: convert each token ID to a 2048-dimensional vector
+  3. Run forward pass through 28 transformer layers (Qwen2.5-1.5B has 28 layers)
+  4. For each layer:
+     a. Self-attention: tokens look at all previous tokens and weigh relevance
+     b. Feed-forward: additional processing per token
+     c. Residual connection: add input to output (stability)
+  5. At the final layer: project to vocabulary size (150,000+ possible next tokens)
+  6. Apply temperature + top_p to the probability distribution
+  7. Sample the next token
+  8. Append to context and repeat from step 3 until stop token or max_predict
+
+  This loop runs 400 times (for a 400-token response). On CPU, each iteration
+  takes about 0.3-0.6 seconds → total ~200-240 seconds per passage = ~4 minutes.
+
+What is a token in inference?
+  The model generates one token at a time. A token is roughly 0.75 words.
+  "SIMPLE: This passage describes" = ~7 tokens.
+  400 tokens ≈ 300 words ≈ the target length for a full 4-section explanation.
+
+────────────────────────────────────────────────────────────────────────────────
+STEP 5:  JSON response  →  Flask backend  →  response collected per chunk
+────────────────────────────────────────────────────────────────────────────────
+
+What is JSON?
+  JSON (JavaScript Object Notation) is the universal data exchange format for web APIs.
+  It represents structured data as human-readable text:
+    {
+      "response": "SIMPLE: Winston, the protagonist...\nDEEP: Orwell shows...",
+      "done": true,
+      "total_duration": 234000000000,
+      "prompt_eval_count": 156,
+      "eval_count": 387
+    }
+
+  Ollama's JSON response contains:
+    "response": the model's generated text (what we care about)
+    "done": whether generation is complete
+    "total_duration": how long it took in nanoseconds
+    "eval_count": how many tokens were generated
+
+What does Flask do with the response?
+  For each passage chunk:
+    1. Extract response.json().get("response", "") — get the text
+    2. Store it alongside the original passage text:
+       {"passage": "Winston Smith walked...", "analysis": "SIMPLE: ..."}
+    3. Append to results list
+    4. Process next chunk
+
+  After all chunks are processed:
+    return jsonify({"results": results, "total_in_book": total_chunks_in_book})
+
+What is "response collected per chunk"?
+  The loop runs max_chunks times (default 10):
+    results = []
+    for i, chunk in enumerate(chunks[:max_chunks]):
+        analysis = analyse_chunk(chunk, book_name)
+        results.append({"passage": chunk, "analysis": analysis})
+    return jsonify({"results": results, ...})
+
+  This is sequential — chunk 1 is processed, then chunk 2, etc. Each takes
+  ~4 minutes. With max_chunks=10, total wait = ~40 minutes.
+
+────────────────────────────────────────────────────────────────────────────────
+STEP 6:  JSON array of results  →  React frontend  →  parseAnalysis
+────────────────────────────────────────────────────────────────────────────────
+
+What is a JSON array?
+  An array is an ordered list of items. In JSON, arrays use square brackets:
+    [
+      {"passage": "...", "analysis": "SIMPLE: ...\nDEEP: ..."},
+      {"passage": "...", "analysis": "SIMPLE: ...\nDEEP: ..."},
+      ...10 items
+    ]
+
+  React receives this via the fetch API:
+    const response = await fetch('http://localhost:5000/analyse', ...)
+    const data = await response.json()   // parse JSON string into JavaScript object
+    setResults(data.results)             // store in React state
+
+What is async/await?
+  Asynchronous programming is how JavaScript handles operations that take time
+  (network requests, file reads) without freezing the UI.
+
+  Without async: browser freezes for 40 minutes while waiting for the server.
+  With async/await: JavaScript "pauses" the handleAnalyse function at each
+  await keyword, but the browser remains responsive. The function resumes
+  when the awaited operation completes.
+
+  await fetch(...) — send request, pause until headers arrive
+  await response.json() — pause until the full JSON body is received and parsed
+
+What is parseAnalysis?
+  A JavaScript function in App.jsx that takes the raw model output string and
+  extracts the four sections into separate variables.
+
+  Input string:
+    "SIMPLE: Winston is being watched by the government at all times.
+     DEEP: Orwell illustrates how totalitarian regimes control thought...
+     EXAMPLE: This is like if every text message you sent...
+     CONTEXT: This passage establishes the book's central theme..."
+
+  Output object:
+    { SIMPLE: "Winston is being watched...",
+      DEEP: "Orwell illustrates...",
+      EXAMPLE: "This is like if...",
+      CONTEXT: "This passage establishes..." }
+
+  The function uses a REGEX (regular expression) pattern:
+    /(?:^|\n)(SIMPLE|DEEP|EXAMPLE|CONTEXT):\s*([\s\S]*?)(?=\n(?:SIMPLE|DEEP|EXAMPLE|CONTEXT):|$)/g
+
+  This pattern:
+    - Only matches section labels at the START of a line (prevents false matches)
+    - Captures everything after the label until the next section label starts
+    - Works regardless of what order the sections appear in
+    - Is immune to section label names appearing inside the text
+
+What is a regex?
+  A regex (regular expression) is a pattern language for matching and extracting
+  text. It is not Python-specific or JavaScript-specific — it exists in virtually
+  every programming language.
+
+  Basic regex characters:
+    .     — any single character
+    *     — zero or more of the previous
+    +     — one or more of the previous
+    ?     — zero or one (makes previous optional, or makes * lazy)
+    \n    — newline character
+    \s    — any whitespace (space, tab, newline)
+    \S    — any non-whitespace
+    [abc] — any of: a, b, or c
+    (X)   — capture group: extract this part of the match
+    (?:X) — non-capturing group: group without extracting
+    ^     — start of string (or start of line with multiline flag)
+    $     — end of string
+    (?=X) — lookahead: match only if followed by X (doesn't consume X)
+    (?<=X)— lookbehind: match only if preceded by X
+
+────────────────────────────────────────────────────────────────────────────────
+STEP 7:  Side-by-side reader display
+────────────────────────────────────────────────────────────────────────────────
+
+What is the side-by-side layout?
+  The UI displays results as rows. Each row has:
+    LEFT COLUMN (56% width):  the original passage text from the book
+    RIGHT COLUMN (44% width): the four-section analysis
+
+  This mirrors the experience of reading a textbook with annotations in the margin,
+  or reading a parallel translation. The reader can look at the original text
+  and its explanation simultaneously without scrolling back and forth.
+
+What makes this different from a simple list?
+  An alternative design would show: passage, then analysis below it, then next
+  passage, then its analysis... This creates a vertical "wall of text" where
+  the analysis for passage 3 is far from its passage when you're reading.
+
+  The side-by-side row layout: every passage always has its analysis immediately
+  to the right. No spatial disconnection.
+
+What is CSS Flexbox?
+  CSS Flexbox is the layout system that creates the side-by-side arrangement.
+    .passage-row {
+        display: flex;   /* enables flexbox */
+        gap: 0;
+    }
+    .passage-col { flex: 1; }           /* grows to fill remaining space */
+    .analysis-col { width: 44%; flex-shrink: 0; }  /* fixed 44% width */
+
+  display: flex tells the browser "arrange the children of this element in
+  a row" (flex-direction defaults to "row").
+  flex: 1 means "take up all remaining space after fixed-width siblings."
+  flex-shrink: 0 means "do not shrink below your natural/specified width."
+
+What is React's map() for rendering results?
+  .map() is a JavaScript array method that transforms every element:
+    results.map((r, idx) => <PassageRow key={idx} data={r} />)
+
+  For each result object in the array, return a JSX element (React component).
+  React renders all of them as a list. The key={idx} prop helps React track
+  which elements changed when re-rendering.
+
+────────────────────────────────────────────────────────────────────────────────
+STEP 8:  jsPDF export  (optional)
+────────────────────────────────────────────────────────────────────────────────
+
+What is jsPDF?
+  A JavaScript library that generates PDF files entirely in the browser.
+  No server needed — the PDF is created and downloaded in one step without
+  any file leaving the user's machine.
+
+  It provides a canvas-like API:
+    const doc = new jsPDF()      // create new PDF document (A4, portrait, mm)
+    doc.setFontSize(18)           // set font size in points
+    doc.setFont('helvetica', 'bold')
+    doc.text("DeepRead Analysis", 15, 20)  // draw text at x=15mm, y=20mm
+    doc.addPage()                 // add a new page
+    doc.save("analysis.pdf")      // trigger browser download
+
+  Why client-side PDF generation?
+    Server-side alternative: send all results to Flask, Flask generates PDF,
+    sends it back. More complex, requires Flask to have PDF library, round-trip.
+    Client-side: simpler, no extra server load, works offline.
+
+What is doc.splitTextToSize(text, maxW)?
+  jsPDF's built-in text wrapping function. Given a long string and a maximum width
+  in mm, it returns an array of strings (lines), each fitting within maxW.
+  Without this, text would print beyond the page boundary.
+
+What is the page overflow logic?
+  As text is added to the PDF, a y variable tracks the current vertical position
+  (in mm from the top of the page). A4 pages are 297mm tall with 15mm margins,
+  so usable height is 267mm.
+
+  Before drawing each text block:
+    const blockH = lines.length * lineH + 2
+    if (y + blockH > pageH - margin) { doc.addPage(); y = 20 }
+
+  If the next block would go past the bottom margin, add a new page first and
+  reset y to 20mm (top margin of the new page).
+
+  The bug that was fixed: original code used different multipliers for the height
+  check vs the actual y increment (0.4 vs 0.45). This caused the last few lines
+  before a page break to overflow the bottom. Fixed by using consistent values.
+
+════════════════════════════════════════════════════════════════════════════════
+SUMMARY — WHAT EACH TECHNOLOGY ACTUALLY DOES
+════════════════════════════════════════════════════════════════════════════════
+
+  Technology      | What it does in one sentence
+  ──────────────────────────────────────────────────────────────────────────────
+  PyMuPDF (fitz)  | Reads PDF files and extracts raw text, page by page
+  pdfplumber      | Same as fitz but better for complex/table-heavy PDFs
+  Claude Haiku    | AI model that generates the training explanations (teacher)
+  Qwen2.5-1.5B   | The AI model being trained (student)
+  LoRA            | Technique to train only a tiny fraction of the model's weights
+  QLoRA           | LoRA + 4-bit compression of the base model for low VRAM usage
+  Unsloth         | Makes QLoRA training 2x faster with custom GPU code
+  SFTTrainer      | Manages the training loop, calculates loss, updates weights
+  llama.cpp       | Converts and runs LLMs in efficient C++ format on CPU
+  GGUF Q4_K_M    | The compressed model file format (1.6 GB, 4-bit weights)
+  Ollama          | Serves the GGUF model via a local REST API (like a local GPT)
+  Flask           | Receives PDF uploads, calls Ollama, returns analysis JSON
+  React           | Renders the user interface in the browser
+  Vite            | Development server that serves the React app on port 5173
+  FormData        | Browser API for sending files + text in one HTTP request
+  JSON            | Text format for exchanging structured data between systems
+  JSONL           | JSON Lines: one JSON object per line (for training datasets)
+  jsPDF           | Generates downloadable PDF files in the browser
+  Flexbox         | CSS layout system for the side-by-side passage/analysis view
+  Regex           | Pattern language for finding and extracting text
+
+================================================================================
+PART 2 — DATA GENERATION PIPELINE
+================================================================================
+
+--------------------------------------------------------------------------------
+2.1  KNOWLEDGE DISTILLATION EXPLAINED
+--------------------------------------------------------------------------------
+
+Knowledge distillation is a technique for transferring capabilities from a large
+model ("teacher") to a small model ("student").
+
+Original paper: Hinton et al. 2015 "Distilling the Knowledge in a Neural Network"
+
+The core idea:
+  - Large models have rich "dark knowledge" — they don't just predict the right
+    answer, they assign probabilities to ALL possible answers
+  - If a model sees "The capital of France is ___" and outputs:
+      Paris: 90%, Lyon: 4%, London: 3%, ...
+  - The non-zero probability for Lyon contains real knowledge (it's the 2nd
+    largest French city)
+  - A small model trained only on "Paris = 1.0" (hard labels) doesn't learn this
+  - But trained on the teacher's distribution (soft labels), it learns more
+
+In THIS project, we used a simpler form called "data distillation":
+  - Instead of training on probability distributions, we generated TEXT outputs
+    from Claude Haiku and trained the student to reproduce those texts
+  - The student learns the teacher's REASONING STYLE and OUTPUT FORMAT
+  - This is also called "instruction tuning from synthetic data"
+
+Real-world examples of this technique:
+  - Meta's Llama models: partially trained on GPT-4 outputs
+  - Microsoft Phi-2: trained on GPT-3.5 synthesized "textbook" content
+  - Alpaca (Stanford): 52,000 examples from GPT-3.5 to fine-tune Llama-7B
+  - Vicuna: trained on ChatGPT conversations
+
+Cost comparison:
+  - Running Claude Haiku to generate 30,361 examples: ~$16 total
+  - Running Claude Sonnet/GPT-4 for every app query: ~$0.02-0.05 per query
+  - If 1000 users each analyse 10 passages: $200-500 ongoing cost
+  - After distillation: $0 per query forever
+
+--------------------------------------------------------------------------------
+2.2  BOOK SELECTION STRATEGY
+--------------------------------------------------------------------------------
+
+40 books were chosen across multiple categories to maximize training diversity:
+
+PHILOSOPHY:
+  Marcus Aurelius — Meditations (Stoic philosophy, dense prose)
+  Plato — The Republic (Socratic dialogue, political philosophy)
+  Nietzsche — Thus Spoke Zarathustra, Beyond Good and Evil
+  Epictetus — Enchiridion (Stoic ethics)
+  Schopenhauer — The World as Will and Representation
+
+CLASSIC FICTION:
+  George Orwell — 1984, Animal Farm
+  Aldous Huxley — Brave New World
+  Fyodor Dostoevsky — Crime and Punishment, The Brothers Karamazov
+  Leo Tolstoy — War and Peace, Anna Karenina
+  Victor Hugo — Les Miserables
+  Herman Melville — Moby Dick
+
+SPIRITUAL / EASTERN:
+  Hermann Hesse — Siddhartha
+  Lao Tzu — Tao Te Ching
+  Bhagavad Gita
+  The Prophet (Kahlil Gibran)
+
+HISTORICAL / POLITICAL:
+  Sun Tzu — The Art of War
+  Machiavelli — The Prince
+
+LITERARY FICTION:
+  Ernest Hemingway — A Farewell to Arms
+  F. Scott Fitzgerald — The Great Gatsby
+  John Steinbeck — Of Mice and Men
+
+Why diversity matters for training:
+  - Different genres have different sentence structures and vocabulary
+  - Philosophy uses abstract nouns; fiction uses sensory description
+  - Without diversity, the model overfits to one genre's patterns
+  - A model trained only on Orwell would explain Stoic philosophy
+    using political metaphors — wrong tone entirely
+
+--------------------------------------------------------------------------------
+2.3  PDF TEXT EXTRACTION
+--------------------------------------------------------------------------------
+
+Tool: PyMuPDF (imported as "fitz") in main.py
+Tool: pdfplumber in backend/app.py
+
+Why two different tools?
+  fitz (PyMuPDF): Faster, better at metadata access (get book title from PDF
+    metadata), handles scanned PDFs better, exposes page-level operations
+  pdfplumber: Cleaner text output for regular text PDFs, better at handling
+    complex layouts, simpler API
+
+THE FRONT MATTER PROBLEM:
+
+Every PDF has pages before the actual book content:
+  - Title page
+  - Copyright notice ("Copyright 2003 by...")
+  - Table of contents
+  - Dedication ("For my mother...")
+  - "About the Author" page
+  - Project Gutenberg header (for free eBooks)
+
+If these pages are included in training data, the model learns to explain
+copyright notices. Useless.
+
+Solution — find_content_start() in main.py:
+
+  def find_content_start(doc):
+      chapter_markers = re.compile(
+          r'\b(chapter|part one|part two|part three|prologue|book one|book i)\b',
+          re.IGNORECASE
+      )
+      front_matter_keywords = [
+          'project gutenberg', 'copyright', 'isbn', 'published by',
+          'all rights reserved', 'ebook', 'typeset',
+          'was born in', 'civil servant', 'attended eton', 'pseudonym'
+      ]
+
+      # Pass 1: look for explicit chapter/part marker (first 30 pages)
+      for i, page in enumerate(doc[:30]):
+          text = page.get_text().strip()
+          if chapter_markers.search(text):
+              return i
+
+      # Pass 2: fallback — first page with 80+ words and no front matter keywords
+      for i, page in enumerate(doc):
+          text = page.get_text().strip()
+          if any(kw in text.lower() for kw in front_matter_keywords):
+              continue
+          if len(text.split()) >= 80:
+              return i
+
+      return 0
+
+Pass 1 is the "smart" path — looks for "Chapter 1" or "Prologue" in the first
+30 pages. This catches 80% of books.
+
+Pass 2 is the fallback — finds the first page with real text density (80+ words)
+that doesn't contain copyright/publishing language. Catches most remaining cases.
+
+TEXT CLEANING:
+
+After extraction, text is dirty with artifacts:
+
+  Problem 1: Page numbers embedded mid-text
+    Solution: re.sub(r'\n\s*\d{1,4}\s*\n', '\n', text)
+    This matches a newline, optional whitespace, 1-4 digits, optional whitespace,
+    newline — exactly what standalone page numbers look like
+
+  Problem 2: Project Gutenberg headers on every 10th page
+    Solution: re.sub(r'project gutenberg.*?\n', '', text, flags=re.IGNORECASE)
+    The .*? is non-greedy — matches minimum text up to the first newline
+
+  Problem 3: Hyphenated line breaks ("be-\ncome" → "become")
+    In app.py: re.sub(r'-\n(\w)', r'\1', text)
+    \1 backreference preserves the letter after the hyphen
+
+  Problem 4: Multiple consecutive blank lines
+    Solution: re.sub(r'\n{3,}', '\n\n', text)
+    Collapses 3+ newlines to exactly 2 (preserves paragraph breaks)
+
+--------------------------------------------------------------------------------
+2.4  THE CHUNKING ALGORITHM
+--------------------------------------------------------------------------------
+
+WHY CHUNKING MATTERS:
+
+A book has 80,000-200,000 words. You cannot send the entire book to a language
+model at once (context window limits). You cannot split at fixed character counts
+(creates mid-sentence breaks). You cannot always split by paragraphs (some PDFs
+extract as one massive block with no paragraph breaks).
+
+The ideal chunk is:
+  - 150-250 words (enough for meaningful analysis, not so much it's unfocused)
+  - Ends at a complete sentence
+  - Preserves the author's paragraph structure where possible
+
+ALGORITHM in main.py:
+
+  Step 1: Split text by double newlines (paragraph breaks)
+  Step 2: For each paragraph:
+    - If the paragraph fits in our target size, add to buffer
+    - If adding it would overflow the buffer AND buffer is large enough → save chunk
+    - If the paragraph itself is too long → split by sentence boundaries
+  Step 3: Any remaining buffer → save as final chunk
+
+SENTENCE BOUNDARY REGEX:
+  re.split(r'(?<=[.!?])\s+', text)
+
+  (?<=[.!?]) is a LOOKBEHIND assertion
+  It matches whitespace (\s+) only when preceded by . ! or ?
+  This gives clean sentence splits without cutting abbreviations
+  (e.g., "Mr. Smith" — the . is not followed by a capital letter in lookbehind context)
+
+  Wait, actually this simple regex CAN incorrectly split "Mr. Smith" if Smith is
+  capitalized. The more robust version uses (?<=[.!?])\s+(?=[A-Z]) to only split
+  before capital letters. The backend app.py uses this more careful version.
+
+THE CARRY-OVER LOGIC:
+
+When a paragraph-split creates a very short sentence group at the end, it's
+"carried over" to become the start of the next chunk rather than being saved
+as a tiny standalone chunk:
+
+  if sw < MIN_WORDS:
+      buffer, buf_words = sb, sw  # carry over instead of saving
+
+This prevents chunks like "He walked." (3 words) from appearing in the dataset.
+
+--------------------------------------------------------------------------------
+2.5  THE CLAUDE HAIKU PROMPT
+--------------------------------------------------------------------------------
+
+The final prompt used to generate every training example:
+
+  "You are an expert at making complex and dense books deeply
+   understandable to any reader.
+
+   Book: {book_title}
+
+   Analyze the passage below and respond in EXACTLY this format
+   (no extra text):
+
+   SIMPLE: [Plain explanation anyone can understand. 2-3 sentences.]
+   DEEP: [Deeper meaning, philosophy, subtext or significance. 3-4 sentences.]
+   EXAMPLE: [A relatable modern real-world analogy that makes this click instantly.]
+   CONTEXT: [How this connects to the book's bigger themes. 1-2 sentences.]
+
+   Passage:
+   {chunk}"
+
+Key engineering decisions in this prompt:
+
+1. "EXACTLY this format (no extra text)"
+   Without this, Claude adds: "Sure! Here's my analysis of this passage:"
+   before the actual content. That preamble becomes part of training data and
+   the student model learns to output it too. You don't want that.
+
+2. Sentence count hints per section
+   "2-3 sentences", "3-4 sentences" — prevents the model from writing one
+   sentence for SIMPLE (too brief) or 8 sentences for DEEP (too verbose).
+   Consistent length = consistent training signal.
+
+3. "relatable modern real-world analogy"
+   "modern" is critical. Without it, Claude gives analogies like "This is like
+   Plato's Allegory of the Cave" — which is itself a complex classical reference
+   that the reader might not know. You want "This is like being an employee who
+   knows their boss reads their emails."
+
+4. Book title is always included
+   Required for the CONTEXT section. Without knowing the book, Claude cannot
+   say "this connects to the theme of alienation that runs through the novel."
+
+5. model="claude-haiku-4-5-20251001"
+   Haiku is the fastest and cheapest Claude model. For structured data generation
+   where format matters more than depth, Haiku is perfect. Sonnet/Opus would cost
+   5-20x more for marginal quality improvement.
+
+--------------------------------------------------------------------------------
+2.6  RATE LIMITING
+--------------------------------------------------------------------------------
+
+Claude Haiku API has a rate limit of 40 requests per minute on standard accounts.
+With 5 parallel workers, all 5 could fire simultaneously and hit the limit.
+
+The RateLimiter class uses a SLIDING WINDOW algorithm:
+
+  class RateLimiter:
+      def __init__(self, max_per_minute):
+          self.max_per_minute = max_per_minute
+          self.lock = threading.Lock()  # thread-safe access
+          self.timestamps = []
+
+      def acquire(self):
+          with self.lock:
+              now = time.time()
+              # Remove timestamps older than 60 seconds
+              self.timestamps = [t for t in self.timestamps if now - t < 60]
+
+              if len(self.timestamps) >= self.max_per_minute:
+                  # Window is full — sleep until oldest timestamp expires
+                  sleep_for = 60 - (now - self.timestamps[0]) + 0.1
+                  time.sleep(sleep_for)
+                  now = time.time()
+                  self.timestamps = [t for t in self.timestamps if now - t < 60]
+
+              self.timestamps.append(now)
+
+Why sliding window vs fixed window?
+  Fixed window: "max 40 requests in each 60-second bucket" — allows a burst of
+    40 at second 59, then 40 more at second 61 (80 requests in 2 seconds). Bad.
+  Sliding window: "max 40 requests in any 60-second period" — smoothly enforced.
+    If you sent 40 requests starting at second 0, the next request must wait
+    until second 61.
+
+The threading.Lock() is essential for thread safety. All 5 workers call
+acquire() concurrently. Without the lock, two threads could both read
+len(timestamps) < 40 simultaneously and both proceed — sending 2 requests
+when only 1 slot was available.
+
+The + 0.1 buffer: prevents a race condition where the sleep time is calculated
+to be exactly when the oldest timestamp expires, but due to system timing
+imprecision, the expiry hasn't happened yet when we recheck.
+
+--------------------------------------------------------------------------------
+2.7  PARALLEL PROCESSING
+--------------------------------------------------------------------------------
+
+Processing 40 books with ~300 chunks each = 12,000 API calls.
+At 40 requests/minute sequential processing = 300 minutes = 5 hours per book.
+
+With ThreadPoolExecutor:
+
+  with ThreadPoolExecutor(max_workers=5) as executor:
+      futures = {executor.submit(explain_chunk, i, chunks[i], book_title): i
+                 for i in remaining}
+
+      for future in as_completed(futures):
+          idx, raw, error = future.result()
+
+Why threads instead of processes?
+  The work is I/O-bound (waiting for API responses), not CPU-bound (computation).
+  Python's GIL (Global Interpreter Lock) prevents true parallel CPU execution in
+  threads, but for I/O tasks (network requests), threads work perfectly — while
+  one thread waits for a response, others can execute.
+
+  asyncio/aiohttp would be even more efficient but adds complexity. For 5 workers,
+  threading is simple and effective.
+
+as_completed() vs enumerate(futures):
+  as_completed() yields futures as they FINISH (not in submission order).
+  This means: if request 3 finishes before request 1, we process result 3 first.
+  This minimizes idle time between saving results.
+
+--------------------------------------------------------------------------------
+2.8  PROGRESS SAVING AND RESUME
+--------------------------------------------------------------------------------
+
+Why needed: Processing one book takes 30-60 minutes. If the script crashes at
+minute 45, losing all 45 minutes of work is unacceptable.
+
+The progress file system:
+  - Book "1984.pdf" → progress saved to "1984_progress.json"
+  - Format: {"chunks": [...all chunks...], "explanations": {0: {...}, 1: {...}}, "done": [0, 1, 2]}
+  - Saved every 10 chunks AND on KeyboardInterrupt (Ctrl+C)
+
+On next run:
+  progress = load_progress(pdf_path)
+  if progress["chunks"]:
+      # Resume from saved state
+      chunks = progress["chunks"]
+      explanations = progress["explanations"]
+      done = set(progress["done"])
+  else:
+      # Fresh start
+      text = extract_text(pdf_path)
+      chunks = chunk_text(text)
+      explanations = {}
+      done = set()
+
+The remaining list calculation:
+  remaining = [i for i in range(len(chunks)) if str(i) not in done and i not in done]
+
+The dual check (str(i) and i) handles JSON serialization weirdness:
+  - When you json.dump a set of ints, Python serializes them as JSON arrays of ints
+  - When you json.load, you get a list of ints (not strings)
+  - But at some point in development, dict keys were strings ("0", "1", "2")
+  - The dual check handles both possible formats defensively
+
+--------------------------------------------------------------------------------
+2.9  TRAINING DATA FORMAT
+--------------------------------------------------------------------------------
+
+Each record in training_data_final.jsonl:
+
+  {
+    "instruction": "Explain this book passage simply and deeply with a
+                    real-world example and its context in the book.",
+    "input": "Winston Smith walked to the telescreen...",
+    "output": "SIMPLE: Winston, an ordinary government worker...\nDEEP:
+               Orwell is illustrating the psychological effects...\nEXAMPLE:
+               This is like if every Slack message...\nCONTEXT: This passage
+               sets up the book's central conflict...",
+    "book": "1984"
+  }
+
+JSONL format (JSON Lines):
+  - One JSON object per line
+  - No commas between records
+  - Easy to process line-by-line without loading entire file into memory
+  - Standard format for ML training datasets
+
+Final stats:
+  - Raw examples generated: ~37,000
+  - After quality filtering (all 4 sections required): 30,361
+  - File size: 81 MB
+  - Shuffled: Yes (random.shuffle before saving)
+
+================================================================================
+PART 3 — MODEL TRAINING
+================================================================================
+
+--------------------------------------------------------------------------------
+3.1  WHY QWEN2.5-1.5B?
+--------------------------------------------------------------------------------
+
+Qwen2.5 is a family of language models from Alibaba's DAMO Academy.
+
+Why Qwen2.5-1.5B specifically:
+
+1. SIZE: 1.5 billion parameters
+   - Fits in 16 GB VRAM with 4-bit quantization (Kaggle T4 GPU)
+   - After GGUF quantization: runs in ~4 GB RAM on CPU
+   - Original attempt was LLaMA 3.2-3B but kept running OOM on T4
+
+2. INSTRUCTION FOLLOWING: The "Instruct" variant
+   - Base models predict next tokens from raw text
+   - Instruct variants are fine-tuned to follow instructions in conversation format
+   - Instruction-tuned models are much better starting points for task-specific
+     fine-tuning because they already understand the concept of "instructions"
+
+3. CHAT TEMPLATE COMPATIBILITY:
+   - Qwen uses ChatML format: <|im_start|>system ... <|im_end|>
+   - This is the most widely supported format across tools (Ollama, llama.cpp, etc.)
+   - LLaMA uses a different format; the template MUST match between training and inference
+
+4. ENGLISH QUALITY:
+   - Despite being from a Chinese company, Qwen2.5 was trained on high-quality
+     multilingual data including excellent English literary and analytical content
+   - For literary analysis, it performs comparably to equivalently-sized English-first models
+
+5. ALTERNATIVES CONSIDERED:
+   - LLaMA 3.2 3B: Too large for T4 without OOM issues
+   - Phi-3 mini (3.8B): Even larger
+   - Mistral 7B: Way too large for local CPU inference
+   - TinyLlama 1.1B: Tried but quality too low for complex literary analysis
+   - Gemma 2B: Viable alternative but Qwen2.5's ChatML is cleaner
+
+--------------------------------------------------------------------------------
+3.2  WHAT IS A TRANSFORMER? (Background knowledge)
+--------------------------------------------------------------------------------
+
+A Transformer is the neural network architecture underlying all modern LLMs.
+Introduced by Vaswani et al. (2017) in "Attention Is All You Need."
+
+Key components:
+  1. Embedding layer: converts tokens (words/subwords) to vectors (numbers)
+  2. Self-attention: allows each token to "look at" all other tokens
+  3. Feed-forward layers: processes each position independently
+  4. Layer normalization: stabilizes training
+  5. Residual connections: allows gradients to flow backward
+
+SELF-ATTENTION (the key innovation):
+  For each token, compute:
+    - Query (Q): "What am I looking for?"
+    - Key (K): "What do I contain?"
+    - Value (V): "What information do I provide?"
+
+  Attention score = softmax(Q × K^T / sqrt(d_k))
+  Output = Attention score × V
+
+  This allows "Winston" to attend to "telescreen" across a long passage,
+  capturing the relationship between the character and the surveillance device.
+
+Why this matters for understanding LoRA:
+  The Q, K, V matrices are what LoRA modifies. These matrices are the core of
+  how the model "reasons" about relationships between words. By fine-tuning
+  the attention weights, you change what the model pays attention to.
+
+TOKEN AND CONTEXT WINDOW:
+  Text is split into "tokens" (roughly 0.75 words per token on average).
+  "The quick brown fox" = 4 tokens
+  "supercalifragilistic" = several tokens
+
+  Context window = maximum tokens the model can "see" at once.
+  Qwen2.5-1.5B: 32,768 token context (about 24,000 words)
+  Our max_seq_length during training: 2,048 tokens
+  This is fine because our passages + responses fit within 2,048 easily.
+
+--------------------------------------------------------------------------------
+3.3  WHAT IS FINE-TUNING?
+--------------------------------------------------------------------------------
+
+A language model is pre-trained on hundreds of billions of tokens from the internet.
+It learns general language capabilities. But it doesn't know:
+  - What format YOU want
+  - What task YOU care about
+  - What style of explanation YOU consider good
+
+Fine-tuning is retraining the model on YOUR specific examples to adapt it.
+
+Two types:
+  1. Full fine-tuning: Update ALL weights. Requires enormous memory.
+  2. Parameter-efficient fine-tuning (PEFT): Update only a small subset of weights.
+     LoRA is the most popular PEFT method.
+
+The risk of fine-tuning: CATASTROPHIC FORGETTING
+  If you train too hard on one task, the model forgets general capabilities.
+  You want the model to learn the new format but not "forget" English.
+
+  Mitigation strategies used in this project:
+    - Low learning rate (2e-4) — small updates
+    - Only 2 epochs — not too many passes
+    - Diverse training data (40 books) — not too narrow a domain
+    - LoRA instead of full fine-tuning — only adapts, doesn't overwrite
+
+--------------------------------------------------------------------------------
+3.4  LoRA — LOW-RANK ADAPTATION (FULL EXPLANATION)
+--------------------------------------------------------------------------------
+
+PAPER: "LoRA: Low-Rank Adaptation of Large Language Models" (Hu et al., 2021)
+
+THE CORE IDEA:
+
+When fine-tuning, the UPDATE to each weight matrix W is:
+  W_new = W_original + ΔW
+
+LoRA observes that ΔW (the change needed) has LOW RANK — it can be approximated
+as the product of two small matrices:
+  ΔW ≈ A × B
+
+Where:
+  - W is d × k (e.g., 2048 × 2048 = 4.2M parameters)
+  - A is d × r (e.g., 2048 × 16 = 32,768 parameters)
+  - B is r × k (e.g., 16 × 2048 = 32,768 parameters)
+  - r = rank (hyperparameter, this project uses r=16)
+
+Instead of training 4.2M parameters, you train 65,536 — 64x fewer.
+
+WHY IS THE RANK HYPOTHESIS TRUE?
+
+Empirically, the weight changes needed for most fine-tuning tasks lie in a
+low-dimensional subspace. Intuitively: you don't need to change EVERYTHING about
+how the model processes language — you just need to rotate and scale certain
+directions in its "concept space." A rank-16 approximation can capture those
+rotations and scalings.
+
+MEMORY SAVINGS:
+
+Full fine-tuning memory breakdown (1.5B params, float32):
+  Model weights:     1.5B × 4 bytes = 6 GB
+  Gradients:         1.5B × 4 bytes = 6 GB
+  Optimizer states:  1.5B × 8 bytes = 12 GB (AdamW keeps 2 moments per param)
+  Activations:       varies, several GB
+  TOTAL: ~30 GB minimum
+
+LoRA memory breakdown:
+  Frozen base model: 1.5B × 0.5 bytes = 750 MB (4-bit quantized)
+  LoRA weights A+B: ~15M × 4 bytes = 60 MB
+  Gradients: only for A+B = 60 MB
+  Optimizer states: only for A+B = 120 MB
+  TOTAL: ~1-2 GB
+
+LORA HYPERPARAMETERS IN THIS PROJECT:
+  r = 16 (rank)
+    - Controls expressiveness vs parameter count
+    - Too small (r=4): may not capture the format shift needed
+    - Too large (r=64): diminishing returns, more memory
+    - r=16 is a common sweet spot for instruction-following tasks
+
+  lora_alpha = 32
+    - Scaling factor: effective_update = (alpha/r) × A×B = 2 × A×B
+    - Higher alpha = larger effective updates
+    - alpha=32 with r=16 means 2x scaling → effective learning rate boost
+
+  target_modules = ["q_proj", "k_proj", "v_proj", "o_proj",
+                     "gate_proj", "up_proj", "down_proj"]
+    - Which layers to add LoRA to
+    - q/k/v/o: attention projection matrices (core of the transformer)
+    - gate/up/down: feed-forward network layers
+    - Training all 7 types gives the model enough flexibility to learn the format
+
+  lora_dropout = 0.05
+    - During training, randomly zero out 5% of LoRA activations
+    - Prevents overfitting — forces the model to develop robust representations
+
+  bias = "none"
+    - Don't train bias terms (tiny impact, not worth the overhead)
+
+WHAT LORA DOES NOT CHANGE:
+  The frozen base model retains all its general language capabilities.
+  The LoRA adapter adds a "correction signal" on top of those capabilities.
+  Remove the adapter: you get the original Qwen2.5-1.5B back.
+  Keep the adapter: you get the book-explanation-specialized version.
+
+--------------------------------------------------------------------------------
+3.5  QLORA — ADDING QUANTIZATION
+--------------------------------------------------------------------------------
+
+QLoRA = Quantized LoRA (Dettmers et al., 2023)
+
+The "Q" adds one more memory saving: quantize the frozen base model to 4 bits.
+
+WHAT IS QUANTIZATION?
+
+Quantization maps floating-point numbers to integers.
+
+Example with 4-bit quantization:
+  Full precision float32: -0.347 (stored as exactly -0.347)
+  4-bit integer: 15 possible values (0 to 15)
+    Find range: min=-1.0, max=1.0
+    Scale = (max-min)/15 = 0.133
+    Quantized: round((-0.347 - (-1.0)) / 0.133) = round(4.91) = 5
+    Dequantized: 5 × 0.133 + (-1.0) = -0.335 (close to -0.347, small error)
+
+4-bit stores 4 bits per weight instead of 32 bits = 8x compression.
+NF4 (Normal Float 4) is the specific format used — optimized for neural networks
+where weight distributions are approximately normal (bell curve).
+
+DOUBLE QUANTIZATION:
+  QLoRA also quantizes the quantization constants (the scale/min values):
+  These constants are themselves stored in 8-bit instead of 32-bit.
+  Additional ~0.4 bits per parameter saved.
+
+MEMORY IN PRACTICE:
+  Qwen2.5-1.5B in float32: 6 GB
+  Qwen2.5-1.5B in NF4 QLoRA: ~750 MB
+  That's 8x smaller — fits easily in T4's 16 GB alongside all training overhead.
+
+WHY QUANTIZE ONLY THE BASE MODEL, NOT THE ADAPTER?
+  The adapter A and B matrices are tiny (15M params vs 1.5B) but they need
+  to receive gradient updates during training. Quantized integers have zero
+  gradient (they're discrete steps — no smooth derivative). So the adapter
+  MUST stay in float16/32 for gradient computation to work.
+
+  Base model: 4-bit NF4 (frozen, no gradients needed)
+  LoRA adapter: 16-bit float (trainable, gradients flow through)
+
+--------------------------------------------------------------------------------
+3.6  THE CHAT TEMPLATE
+--------------------------------------------------------------------------------
+
+A chat template is the exact format used to structure conversations for a model.
+It's like an HTML template — the model learns to expect this exact format, and
+producing output in this format becomes second nature.
+
+Qwen2.5's ChatML format:
+
+  <|im_start|>system
+  {system_message}<|im_end|>
+  <|im_start|>user
+  {user_message}<|im_end|>
+  <|im_start|>assistant
+  {assistant_response}<|im_end|>
+
+  im = "instruction model" (historical naming from OpenAI)
+  <|im_start|> and <|im_end|> are SPECIAL TOKENS — they exist as single entries
+  in the tokenizer vocabulary, not as sequences of characters.
+
+Why the template must match between training and inference:
+
+  During training, the model sees <|im_start|>system\nYou are...<|im_end|> as
+  the signal that a system prompt is starting. It learns to generate structured
+  output when it sees <|im_start|>assistant\n.
+
+  If at inference you use <|system|>You are...<|user|> (LLaMA format), the model
+  has NEVER seen these token sequences during training. It doesn't know what to do.
+  Output becomes incoherent or the model just continues generating random text.
+
+  This is like training someone to respond to "Go!" and then saying "Commence!"
+  — different signal, different (or no) response.
+
+THE BUG THAT WAS FIXED:
+  colab_train.py originally formatted training data in LLaMA format
+  (<|system|>, <|user|>, <|assistant|>).
+  But the Modelfile, test_model.py, and evaluate_model.py all used ChatML format.
+  Fixed: Updated colab_train.py to use ChatML format throughout.
+
+--------------------------------------------------------------------------------
+3.7  TRAINING CONFIGURATION EXPLAINED
+--------------------------------------------------------------------------------
+
+  num_train_epochs = 2
+    One pass (epoch) through all 30,361 examples = one epoch.
+    Two epochs means the model sees each example twice.
+    WHY 2: One epoch was insufficient — model was inconsistently applying the format.
+    Three epochs risked overfitting — model started "memorizing" specific passages.
+    Two is the sweet spot for this dataset size.
+
+  per_device_train_batch_size = 4
+    Process 4 training examples simultaneously before updating weights.
+    WHY 4: Higher batch sizes give more stable gradient estimates but use more memory.
+    4 was the maximum that fit in T4's 16 GB alongside the model.
+
+  gradient_accumulation_steps = 4
+    Before updating weights, accumulate gradients from 4 mini-batches.
+    Effective batch size = 4 × 4 = 16.
+    WHY: Larger effective batch = more stable training. Without accumulation,
+    each weight update is based on only 4 examples (noisy). With accumulation,
+    each update is based on 16 examples (smoother gradient signal).
+    Mathematical effect: identical to training with batch_size=16, just done in
+    4 smaller memory-efficient steps.
+
+  learning_rate = 2e-4
+    How big each weight update step is.
+    2e-4 = 0.0002
+    WHY: Standard for LoRA. Much lower than full fine-tuning (5e-5) because
+    LoRA adapters are sensitive — too high and they produce erratic output.
+    Empirically, 1e-4 to 3e-4 works well for LoRA on instruction-following tasks.
+
+  warmup_steps = 100
+    For the first 100 steps, learning rate ramps from 0 → 2e-4 linearly.
+    WHY: At the very start of training, gradient estimates are noisy and unreliable.
+    Making small updates at the start prevents the model from jumping to a bad
+    configuration before it has reliable signal.
+    100 steps ≈ 400 examples ≈ 1.3% of training data.
+
+  lr_scheduler_type = "cosine"
+    After warmup, learning rate decreases following a cosine curve.
+    Starts at 2e-4, ends near 0.
+    WHY COSINE VS LINEAR: Cosine decreases slowly at first (when the model still
+    needs to learn a lot) and accelerates toward the end (when fine adjustments
+    need small steps). More efficient than linear decay.
+
+  fp16 = True (on T4 GPU)
+    Train in 16-bit floating point instead of 32-bit.
+    2x memory reduction for activations and gradients during training.
+    Minor quality cost — negligible for fine-tuning.
+    T4 doesn't support bfloat16, so fp16 is used.
+
+  max_seq_length = 2048
+    Maximum token length for a single training example (passage + response).
+    Examples longer than 2048 tokens are truncated.
+    Our examples average ~600 tokens, well within limit.
+
+--------------------------------------------------------------------------------
+3.8  EVERY TRAINING ERROR AND FIX
+--------------------------------------------------------------------------------
+
+ERROR 1: bitsandbytes incompatibility
+  Message: "RuntimeError: bitsandbytes library not found or CUDA version mismatch"
+  Cause: Kaggle's CUDA version doesn't match what pip's bitsandbytes was compiled for
+  Fix: !pip uninstall bitsandbytes -y and rely on Unsloth's built-in quantization
+
+ERROR 2: triton.ops import failure
+  Message: "ImportError: cannot import name 'ops' from 'triton'"
+  Cause: Newer Triton versions reorganized internal API; old code imported 'triton.ops'
+  Fix: Unsloth handles this internally — using Unsloth's from_pretrained avoids
+       the issue because Unsloth pins compatible triton versions
+
+ERROR 3: DataParallel / Multiple GPUs error
+  Message: "Expected all tensors to be on the same device"
+  Cause: Kaggle initializes CUDA as if multiple GPUs exist even when only one is
+         assigned. PyTorch tried to split batch across "GPUs" that don't all exist.
+  Fix: os.environ["CUDA_VISIBLE_DEVICES"] = "0" — forces use of only first GPU
+
+ERROR 4: CUDA Out of Memory (OOM) with 3B model
+  Message: "torch.cuda.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.34 GiB"
+  Cause: LLaMA 3.2-3B even at 4-bit is ~1.5 GB, plus activations during forward/backward
+         pass exceeded T4's 16 GB at batch_size=8
+  Fix: Switched to Qwen2.5-1.5B AND reduced per_device_train_batch_size from 8 to 4
+
+ERROR 5: bf16 not supported
+  Message: "RuntimeError: BF16 is not supported on this GPU architecture"
+  Cause: T4 GPU predates BF16 support (added in A100/Ampere architecture)
+  Fix: fp16=not torch.cuda.is_bf16_supported(), bf16=torch.cuda.is_bf16_supported()
+       — auto-selects correct precision for the hardware
+
+ERROR 6 (App): Flask SSE buffering
+  Symptom: The real-time progress updates weren't actually real-time — the browser
+            received all results at once at the very end, not one by one
+  Cause: Flask's dev server buffers streaming responses. Even with stream_with_context,
+         data was buffered until the generator finished.
+  Fix: Abandoned SSE entirely. Simple request/response: process all chunks,
+       return single JSON array. Added pulsing CSS animation to indicate loading.
+
+ERROR 7 (App): PDF chunking producing 1 giant chunk
+  Symptom: Some PDFs produced only 1-2 massive chunks (thousands of words)
+  Cause: Single-newline split strategy wasn't tried when double-newline split
+         produced too few paragraphs
+  Fix: Three-strategy fallback in chunk_text:
+       1. Split by \n\n (proper paragraphs)
+       2. If < 5 results: split by \n (single newlines)
+       3. If still < 5: split by sentence boundaries
+
+ERROR 8 (App): Analysis panel not scrolling with passage
+  Symptom: In the original layout, the passage text would scroll off screen but
+            the analysis stayed fixed, creating confusion about which analysis
+            belonged to which passage
+  Cause: Sticky positioning CSS wasn't working correctly with the scroll container
+  Fix: Changed from sticky sidebar layout to per-row paired layout — each passage
+       and its analysis are a flex row, both scroll together in page flow
+
+--------------------------------------------------------------------------------
+3.9  SFTRAINER AND UNSLOTH
+--------------------------------------------------------------------------------
+
+SFTTrainer (Supervised Fine-Tuning Trainer):
+  From the TRL library (Transformer Reinforcement Learning, by HuggingFace).
+  Designed specifically for SFT — trains the model to generate the "text" field
+  in training examples, using language modeling loss.
+  Key feature: only computes loss on the ASSISTANT's response, not on the
+  system/user tokens. This focuses learning on what we want the model to output.
+
+Unsloth:
+  An optimization library for LoRA fine-tuning.
+  Provides:
+    1. Custom CUDA kernels for LoRA operations — 2x faster than standard PEFT
+    2. Memory-efficient attention — can train longer sequences in same VRAM
+    3. Built-in QLoRA support without bitsandbytes compatibility issues
+    4. FastLanguageModel wrapper that integrates with both HuggingFace and TRL
+
+  Key functions used:
+    FastLanguageModel.from_pretrained() — loads model with 4-bit quant
+    FastLanguageModel.get_peft_model() — applies LoRA adapters
+    FastLanguageModel.for_inference() — optimizes for inference after training
+    model.save_pretrained_gguf() — converts and saves directly to GGUF
+
+================================================================================
+PART 4 — MODEL DEPLOYMENT
+================================================================================
+
+--------------------------------------------------------------------------------
+4.1  MERGING THE LORA ADAPTER
+--------------------------------------------------------------------------------
+
+After training, you have two separate objects:
+  1. Base model: Qwen2.5-1.5B-Instruct (frozen, unmodified)
+  2. LoRA adapter: small A and B matrices
+
+At inference time, each transformer layer does:
+  output = W_base × input + (A × B) × input
+
+This requires loading both and doing two matrix multiplications per layer.
+Slightly slower than a single multiplication.
+
+Merging collapses them:
+  W_merged = W_base + A × B
+
+Now inference is just:
+  output = W_merged × input
+
+Merge code in merge_model.py:
+  model = PeftModel.from_pretrained(model, ADAPTER_PATH)
+  model = model.merge_and_unload()
+  model.save_pretrained(MERGED_PATH)
+
+The .merge_and_unload() call:
+  - Computes W_base + A×B for every LoRA layer
+  - Removes the LoRA adapter objects from memory
+  - Returns a standard HuggingFace model (as if LoRA was never applied)
+
+Result: book_explainer_merged/ (~3 GB HuggingFace model)
+
+--------------------------------------------------------------------------------
+4.2  GGUF FORMAT EXPLAINED
+--------------------------------------------------------------------------------
+
+GGUF (GPT-Generated Unified Format) is a binary file format for LLMs.
+Developed by llama.cpp (Georgi Gerganov, Meta).
+
+Why GGUF vs HuggingFace safetensors?
+  HuggingFace format: standard but requires Python/PyTorch to load
+  GGUF: optimized binary format with:
+    - Built-in quantization support
+    - Memory-mapped loading (doesn't need to load entire model to RAM at once)
+    - Platform-independent (same file works on Mac, Windows, Linux)
+    - Supported by llama.cpp, Ollama, LM Studio, GPT4All, etc.
+
+GGUF file structure:
+  - Header: model architecture info, tokenizer vocabulary, metadata
+  - Tensors: quantized weight data
+  - Everything in one file (vs HuggingFace which has multiple .safetensors files)
+
+Benefits of memory-mapped loading:
+  OS loads only the parts of the file that are actively being used.
+  If running a short prompt, only the first few layers need to be in RAM.
+  This allows running 1.6 GB model on a system with 4 GB RAM (barely).
+
+Conversion command:
+  python llama.cpp/convert_hf_to_gguf.py book_explainer_merged/ \
+      --outfile book_explainer.gguf \
+      --outtype q4_k_m
+
+--------------------------------------------------------------------------------
+4.3  QUANTIZATION TYPES
+--------------------------------------------------------------------------------
+
+Different GGUF quantization options (from smallest/worst to largest/best):
+
+  Q2_K: 2 bits per weight — ~1 GB for 1.5B model, significant quality loss
+  Q3_K_M: 3 bits — ~1.2 GB, moderate quality loss
+  Q4_K_M: 4 bits — ~1.6 GB, minimal quality loss (USED IN THIS PROJECT)
+  Q5_K_M: 5 bits — ~2.1 GB, very high quality
+  Q6_K: 6 bits — ~2.5 GB, near lossless
+  Q8_0: 8 bits — ~3.2 GB, essentially lossless
+  F16: 16 bits — ~6.4 GB, full precision (no quantization)
+
+The K-quant series (Q4_K_M, Q5_K_M, Q6_K):
+  Uses "k-quants" — a smarter quantization scheme where:
+  - Weights are quantized in blocks (typically 32-256 weights per block)
+  - Each block has its own scale factor (better accuracy than global scale)
+  - The _M suffix = "medium" precision for the scale quantization
+  - _S = small (less accurate), _L = large (more accurate)
+
+Why Q4_K_M for this project:
+  - Runs on 12 GB RAM system (with OS overhead, need headroom)
+  - Quality loss is negligible for structured text generation
+  - The SIMPLE/DEEP/EXAMPLE/CONTEXT format is robust to quantization noise
+    (you're generating words, not doing sensitive numerical calculations)
+
+--------------------------------------------------------------------------------
+4.4  OLLAMA AND THE MODELFILE
+--------------------------------------------------------------------------------
+
+Ollama is an open-source tool for running LLMs locally.
+It provides:
+  - Model management (download, create, list, remove)
+  - REST API compatible with OpenAI format (port 11434)
+  - Automatic GGUF loading and inference
+  - Context management (remembers conversation history)
+  - Cross-platform (Mac, Windows, Linux)
+
+THE MODELFILE:
+
+  FROM ./book_explainer.gguf
+
+  SYSTEM "You are an expert at explaining complex and dense books..."
+
+  TEMPLATE """<|im_start|>system
+  {{ .System }}<|im_end|>
+  <|im_start|>user
+  {{ .Prompt }}<|im_end|>
+  <|im_start|>assistant
+  """
+
+  PARAMETER temperature 0.7
+  PARAMETER top_p 0.9
+  PARAMETER num_predict 400
+  PARAMETER stop "<|im_end|>"
+  PARAMETER stop "<|im_start|>"
+
+FROM: specifies the base GGUF file (or a registry model like FROM llama3.2)
+
+SYSTEM: the system prompt prepended to every conversation. This is where
+  the model's "personality" and task description live. The model sees this
+  at the start of every query.
+
+TEMPLATE: how to format the conversation. {{ .System }} and {{ .Prompt }}
+  are replaced by Ollama at runtime. The format MUST match what the model
+  was trained on — ChatML here.
+
+PARAMETERS:
+
+temperature 0.7:
+  Controls randomness. Mathematically, divides the logits by temperature
+  before softmax.
+  - temperature=0: always pick highest probability token (deterministic, boring)
+  - temperature=1: use raw probabilities (natural distribution)
+  - temperature=0.7: sharpen probabilities slightly (more focused but not boring)
+  - temperature>1.5: very random, often incoherent
+
+  Why 0.7: The four-section format is strict (model must output SIMPLE: etc.)
+  so too high temperature risks breaking the format. 0.7 gives enough variety
+  in the content while keeping the structure reliable.
+
+top_p 0.9 (nucleus sampling):
+  At each step, consider only the smallest set of tokens whose probabilities
+  sum to 90%. Exclude the remaining 10%.
+  Why: Prevents the model from picking bizarre low-probability tokens.
+  A token that has 0.001% probability is almost certainly wrong — excluding
+  it doesn't meaningfully reduce output diversity.
+
+  top_p and temperature are often used together:
+  top_p cuts off the tail of the distribution, temperature shapes the rest.
+
+num_predict 400:
+  Maximum tokens to generate. 400 tokens ≈ 300 words.
+  Sufficient for 4 sections of explanation.
+  Prevents the model from generating indefinitely if stop tokens fail.
+
+stop "<|im_end|>":
+  When the model generates this token, stop immediately.
+  This is how we tell Ollama: "the model is done with its response."
+  Without stop tokens, the model would continue generating the next user turn
+  (hallucinating a follow-up question and answering it).
+
+--------------------------------------------------------------------------------
+4.5  INFERENCE PARAMETERS EXPLAINED
+--------------------------------------------------------------------------------
+
+During inference (running the model), additional parameters control generation:
+
+do_sample = True (in test_model.py):
+  Enables sampling (temperature/top_p). Without this, generation is greedy —
+  always pick the highest probability token. Greedy = deterministic but repetitive.
+
+top_k (not used but worth knowing):
+  An alternative to top_p. Instead of taking tokens whose probabilities sum to p,
+  take only the top k tokens by probability.
+  top_p=0.9 is generally preferred over top_k because it adapts to the probability
+  distribution (sometimes 10 tokens cover 90%, sometimes 100 do).
+
+repetition_penalty (not used):
+  Reduces the probability of tokens that have already appeared.
+  Helps prevent the model from repeating phrases. Not needed here because
+  the structured format naturally prevents repetition.
+
+================================================================================
+PART 5 — APPLICATION DEVELOPMENT
+================================================================================
+
+--------------------------------------------------------------------------------
+5.1  FLASK BACKEND ARCHITECTURE
+--------------------------------------------------------------------------------
+
+Flask is a "micro" web framework for Python.
+"Micro" means it provides the minimum: routing, request/response handling.
+No built-in ORM, no admin panel, no authentication — add what you need.
+
+APPLICATION STRUCTURE:
+
+  app = Flask(__name__)
+  CORS(app)  # allow requests from React's port 5173
+
+Routes:
+  GET  /health          — basic health check ({"status": "ok"})
+  GET  /health/ollama   — check if Ollama is reachable
+  POST /analyse         — main endpoint: PDF → analysis results
+
+REQUEST HANDLING for /analyse:
+
+  1. Receive multipart form data:
+     - pdf: the uploaded PDF file
+     - book_name: string
+     - max_chunks: integer
+
+  2. Validate inputs:
+     - PDF present: if 'pdf' not in request.files → 400 error
+     - max_chunks is valid integer, capped 1-100
+     - Ollama reachability check (new /api/tags ping)
+
+  3. Extract text from PDF (pdfplumber)
+
+  4. Validate text extraction:
+     - if len(text.strip()) < 100 → "Could not extract text" error
+     - Handles scanned PDFs that have no extractable text
+
+  5. Chunk text
+
+  6. For each chunk: call Ollama API
+
+  7. Return JSON array of results
+
+CORS (Cross-Origin Resource Sharing):
+  React runs on http://localhost:5173
+  Flask runs on http://localhost:5000
+  These are different "origins" (different ports).
+  By default, browsers block cross-origin requests (security policy).
+  flask-cors adds headers (Access-Control-Allow-Origin: *) that tell
+  the browser to allow these requests.
+
+--------------------------------------------------------------------------------
+5.2  THE CHUNKING ALGORITHM (APP VERSION)
+--------------------------------------------------------------------------------
+
+The app's chunk_text is different from main.py's because:
+  - It uses pdfplumber's output format
+  - It needs to handle a wider range of PDF types (not just classic novels)
+  - It was developed iteratively to fix the "giant chunk" bug
+
+Key difference: THREE-STRATEGY FALLBACK
+
+  # Strategy 1: proper double-newline paragraphs
+  paragraphs = [p.strip() for p in text.split('\n\n') if len(p.strip()) > 30]
+
+  # Strategy 2: if too few paragraphs, try single newlines
+  if len(paragraphs) < 5:
+      paragraphs = [p.strip() for p in text.split('\n') if len(p.strip()) > 30]
+
+  # Strategy 3: if still not enough, split by sentence boundaries
+  if len(paragraphs) < 5:
+      paragraphs = split_into_sentences(text)
+
+The len(paragraphs) < 5 threshold: if a PDF produces fewer than 5 paragraphs,
+something is wrong with the split strategy. This likely means the PDF has
+different line break conventions.
+
+split_into_sentences function:
+  def split_into_sentences(text):
+      sentences = re.split(r'(?<=[.!?])\s+(?=[A-Z])', text)
+      return [s.strip() for s in sentences if s.strip()]
+
+The (?=[A-Z]) lookahead ensures we only split before capital letters
+(start of new sentences), not after abbreviations like "Mr." or "Dr."
+
+--------------------------------------------------------------------------------
+5.3  THE SSE BUG AND FIX
+--------------------------------------------------------------------------------
+
+WHAT SERVER-SENT EVENTS ARE:
+  SSE is a web standard where the server sends a stream of events to the browser.
+  Unlike websockets (bidirectional), SSE is one-way: server → browser.
+  Format: "data: {json}\n\n" — each event is a line starting with "data:"
+  The browser's EventSource API automatically reconnects if connection drops.
+
+THE ORIGINAL PLAN:
+  As each passage is analysed, send a "data: ..." event to the browser.
+  Browser updates the UI in real-time, showing each passage appear one by one.
+
+  Code (abandoned):
+    def generate():
+        for i, chunk in enumerate(chunks[:max_chunks]):
+            analysis = analyse_chunk(chunk, book_name)
+            yield f"data: {json.dumps({'index': i, 'analysis': analysis})}\n\n"
+    return Response(stream_with_context(generate()), mimetype='text/event-stream')
+
+WHY IT FAILED:
+  Flask's built-in development server (Werkzeug) buffers output.
+  Even with stream_with_context, the buffer collects all yielded data before
+  sending. The browser receives nothing during processing, then gets everything
+  at once when it finishes — identical to a regular response.
+
+  The "fix" would require:
+    - Either running Flask behind gunicorn/nginx with specific buffer disable settings
+    - Or using an async framework (FastAPI with async generators)
+  Both add significant complexity for a local development tool.
+
+THE ACTUAL FIX:
+  Drop SSE entirely. Use a regular synchronous response.
+  Process all chunks, return all results in one JSON response.
+  Show a CSS pulsing animation to indicate loading.
+
+  This is actually BETTER for this use case because:
+    1. Simpler code — no streaming complexity
+    2. No partial state issues (what if browser closes mid-stream?)
+    3. Reliable across all environments (no buffer tuning needed)
+    4. The pulsing bar communicates "working" just as well as real progress
+
+--------------------------------------------------------------------------------
+5.4  REACT FRONTEND ARCHITECTURE
+--------------------------------------------------------------------------------
+
+React is a JavaScript library for building user interfaces.
+It uses a component model: the UI is built from reusable components,
+each managing its own state.
+
+STATE IN THIS APP:
+
+  const [pdfFile, setPdfFile]         = useState(null)
+  const [bookName, setBookName]       = useState('')
+  const [maxChunks, setMaxChunks]     = useState(10)
+  const [results, setResults]         = useState([])
+  const [status, setStatus]           = useState('idle')
+  const [errorMsg, setErrorMsg]       = useState('')
+  const [totalInBook, setTotalInBook] = useState(0)
+
+Status machine:
+  'idle'    — initial state, nothing uploaded
+  'loading' — request in progress, show pulsing bar
+  'done'    — results received, show analysis
+  'error'   — error occurred, show error box
+
+Why useState instead of class-based state:
+  React Hooks (useState, useRef) allow functional components to manage state.
+  Modern React uses functional components + hooks exclusively.
+  Simpler syntax, easier to understand, same capability as class components.
+
+VITE vs CREATE REACT APP:
+  Vite: modern build tool using native ES modules in development.
+    - Hot module replacement (HMR) in milliseconds, not seconds
+    - No bundling during development (each file served as-is)
+    - Much faster than Create React App's webpack-based approach
+  Create React App: older, slower, officially deprecated in 2023.
+
+--------------------------------------------------------------------------------
+5.5  THE PARSEANALYSIS BUG AND FIX
+--------------------------------------------------------------------------------
+
+THE BUG — original indexOf approach:
+
+  const parseAnalysis = (text) => {
+    const s = { SIMPLE: '', DEEP: '', EXAMPLE: '', CONTEXT: '' }
+    const keys = ['SIMPLE', 'DEEP', 'EXAMPLE', 'CONTEXT']
+    keys.forEach((key, i) => {
+      const next = keys[i + 1]
+      const start = text.indexOf(`${key}:`)
+      if (start === -1) return
+      const end = next ? text.indexOf(`${next}:`) : text.length
+      s[key] = text.slice(start + key.length + 1, end === -1 ? text.length : end).trim()
+    })
+    return s
+  }
+
+BUG SCENARIO 1 — text inside section contains a section key:
+  Response: "SIMPLE: This is a book about DEEP: philosophical themes.
+             DEEP: The actual deep section starts here."
+
+  When parsing SIMPLE:
+    start = indexOf("SIMPLE:") = 0 → correct
+    end = indexOf("DEEP:") = finds "DEEP:" INSIDE the SIMPLE text = wrong index!
+  SIMPLE gets cut off at "This is a book about" — wrong.
+  DEEP starts from the wrong place.
+
+BUG SCENARIO 2 — sections out of order:
+  LLM outputs: CONTEXT: first, then SIMPLE:, DEEP:, EXAMPLE:
+  The algorithm assumes SIMPLE comes before DEEP which comes before EXAMPLE.
+  The 'end' for CONTEXT would be indexOf("DEEP:") which comes AFTER CONTEXT
+  in the text — could return -1 or wrong position.
+
+THE FIX — regex with start-of-line anchor:
+
+  const parseAnalysis = (text) => {
+    const s = { SIMPLE: '', DEEP: '', EXAMPLE: '', CONTEXT: '' }
+    const pattern = /(?:^|\n)(SIMPLE|DEEP|EXAMPLE|CONTEXT):\s*([\s\S]*?)(?=\n(?:SIMPLE|DEEP|EXAMPLE|CONTEXT):|$)/g
+    let match
+    while ((match = pattern.exec(text)) !== null) {
+      s[match[1]] = match[2].trim()
+    }
+    return s
+  }
+
+REGEX BREAKDOWN:
+  (?:^|\n)           — non-capturing group: match at start of string OR after newline
+                       This is the KEY FIX: only matches "SIMPLE:" at the start of a line
+                       So "This is a book about DEEP:" does NOT match (no newline before it)
+
+  (SIMPLE|DEEP|...)  — capture group 1: which section key
+
+  :\s*               — the colon and any following whitespace
+
+  ([\s\S]*?)         — capture group 2: the section content
+                       [\s\S] matches ANY character including newlines
+                       *? is lazy (matches minimum) so it stops at the first
+                       possible lookahead match
+
+  (?=\n(?:SIMPLE|DEEP|EXAMPLE|CONTEXT):|$)
+                     — lookahead: stop when you see a newline followed by a section
+                       key, OR at end of string
+                       This is what creates the boundary between sections
+
+The /g flag: global — find ALL matches in the string, not just the first.
+
+Why this is order-independent:
+  Each section is found independently by regex matching.
+  If CONTEXT comes before SIMPLE in the text, both are still correctly extracted.
+  The section boundaries are determined by "what comes next" not by fixed order.
+
+--------------------------------------------------------------------------------
+5.6  PDF EXPORT WITH JSPDF
+--------------------------------------------------------------------------------
+
+jsPDF generates PDF files entirely in the browser — no server needed.
+
+Key concepts:
+
+  doc = new jsPDF()
+    Default: A4 page, portrait, mm units
+    Page dimensions: 210mm × 297mm
+    With 15mm margins: usable area 180mm × 267mm
+
+  doc.setFontSize(size)    — set font size in points
+  doc.setFont('helvetica', 'bold')  — set font and style
+  doc.setTextColor(r, g, b) — RGB color for next text
+
+  doc.splitTextToSize(text, maxW)
+    — Wraps text at maxW mm width
+    — Returns array of strings (lines)
+    — Critical for avoiding text overflow off the right edge
+
+  doc.text(lines, x, y)
+    — Draws text at position (x, y) from top-left corner
+    — If lines is array, each element starts a new line
+
+  doc.addPage()
+    — Adds new page and resets drawing context
+
+THE OVERFLOW BUG:
+
+  Original check:
+    if (y + lines.length * size * 0.4 > 280) { doc.addPage(); y = 20 }
+    y += lines.length * size * 0.45 + 2
+
+  Problem: check uses 0.4 but actual increment uses 0.45
+  If lines are near the bottom, the check (0.4) says "fits" but the actual
+  increment (0.45) pushes y past the page boundary.
+
+  Fixed:
+    const blockH = lines.length * lineH + 2   // lineH = size * 0.45
+    if (y + blockH > pageH - margin) { doc.addPage(); y = 20 }
+    y += blockH
+
+  Now the check and increment use the same calculation. Consistent.
+
+--------------------------------------------------------------------------------
+5.7  CSS DESIGN DECISIONS
+--------------------------------------------------------------------------------
+
+COLOR PALETTE:
+  Background: #0f0f13 (very dark blue-black)
+  Surface: #16161f (slightly lighter, for cards)
+  Border: #222230 (subtle)
+  Text: #e8e8e8 (off-white, less harsh than pure white)
+
+  Accent colors for analysis sections:
+    SIMPLE: #4ade80 (green — "simple/easy" is conventionally positive/green)
+    DEEP: #f87171 (red — deep/intense, warm color)
+    EXAMPLE: #818cf8 (purple — creative, analogical)
+    CONTEXT: #fbbf24 (amber — warm, contextual, wisdom-colored)
+
+FONTS:
+  Merriweather (serif): for passage text
+    — Serif fonts improve readability for continuous prose (why books use them)
+    — Merriweather specifically designed for screen readability
+
+  Inter (sans-serif): for UI elements, labels
+    — Clean, modern, highly legible at small sizes
+    — Used by many major apps (Figma, etc.)
+
+THE GRADIENT CONNECTING LINE:
+  .analysis-flow::before {
+      background: linear-gradient(to bottom, #4ade80, #f87171, #818cf8, #fbbf24);
+  }
+
+  A vertical line runs between the four analysis sections.
+  The gradient transitions through each section's color.
+  This is a visual metaphor: reading from top to bottom takes you from
+  "simple" (green) through increasingly complex understanding (red, purple)
+  to contextual wisdom (amber).
+
+THE ::before PSEUDO-ELEMENT:
+  CSS pseudo-elements create virtual elements without HTML markup.
+  ::before creates an element inserted before the content of .analysis-flow
+  Used here to draw the vertical line without adding a <div> to the HTML.
+
+================================================================================
+PART 6 — BUGS AND FIXES (COMPLETE LIST)
+================================================================================
+
+Bug 1: API KEY HARDCODED IN main.py
+  Code: API_KEY = os.getenv("ANTHROPIC_API_KEY", "sk-ant-api03-soF6...")
+  Risk: Key committed to git → readable by anyone with repo access
+  What happened: GitHub Push Protection blocked the push with "secret detected"
+  Fix: API_KEY = os.getenv("ANTHROPIC_API_KEY")
+  Lesson: NEVER hardcode secrets. Use environment variables from day one.
+  Extra fix: Wiped git history (rm -rf .git, reinit) to remove the key
+  from all commits, then recreated the repo and pushed clean history.
+
+Bug 2: max_chunks INTEGER VALIDATION
+  Code: max_chunks = int(request.form.get('max_chunks', 10))
+  Risk 1: If 'abc' sent as max_chunks → ValueError → 500 Internal Server Error
+  Risk 2: If 99999 sent → processes 99999 chunks → runs for days
+  Fix: try/except ValueError + cap between 1 and 100
+
+Bug 3: NO OLLAMA HEALTH CHECK
+  Symptom: If Ollama not running, every chunk times out after 300 seconds.
+           With max_chunks=10: waits up to 50 minutes before returning an error.
+  Fix: Ping http://localhost:11434/api/tags with 3-second timeout BEFORE processing.
+       Return 503 error immediately if Ollama unreachable.
+
+Bug 4: UNUSED STATE VARIABLES in App.jsx
+  Variables: progress, total, activeIdx — declared but never used
+  Why harmless but bad: Dead code increases maintenance burden.
+  Also: setProgress(0) and setTotal(0) were called in handleAnalyse but
+  those setters referenced non-existent state variables after refactoring.
+  Fix: Remove all three state declarations and their setter calls.
+
+Bug 5: PARSEANALYSIS ORDER-DEPENDENT (covered in 5.5)
+
+Bug 6: PDF OVERFLOW in downloadPDF (covered in 5.6)
+
+Bug 7: FILE HANDLE NOT CLOSED in merge.py
+  Code: lines = open(f, encoding='utf-8').readlines()
+  Problem: File object is not explicitly closed. Python's garbage collector
+           will close it eventually, but timing is non-deterministic.
+           On Windows, this can cause "file in use" errors.
+  Fix: with open(f, encoding='utf-8') as fh:
+           for line in fh: ...
+
+Bug 8: BARE EXCEPT in merge.py
+  Code: except:
+  Problem: Catches EVERY exception — including SystemExit, KeyboardInterrupt,
+           MemoryError. These should not be silently swallowed.
+  Fix: except json.JSONDecodeError:
+       Only catch the specific expected error (malformed JSON line).
+
+Bug 9: HARDCODED ABSOLUTE PATHS in test_model.py and evaluate_model.py
+  Code: ADAPTER_PATH = r"c:\Users\Aniket Negi\Coding\Book teacher\book_explainer_qwen"
+  Problem: Works only on the original machine.
+           Anyone else who clones the repo and runs the script gets FileNotFoundError.
+  Fix: ADAPTER_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "book_explainer_qwen")
+  __file__ = the current script's path
+  os.path.abspath() = resolve to absolute path
+  os.path.dirname() = get the containing directory
+  os.path.join() = combine with the subfolder name
+
+Bug 10: CHAT TEMPLATE MISMATCH in colab_train.py
+  Problem: Training formatted data in LLaMA template (<|system|>, <|user|>)
+           but model was Qwen which uses ChatML (<|im_start|>system, etc.)
+  Risk: Model trained on wrong format produces wrong output at inference
+  Fix: Updated colab_train.py format_example() and test prompt to ChatML.
+
+Bug 11: MODULE-LEVEL CLIENT INIT in main.py
+  Code: client = anthropic.Anthropic(api_key=API_KEY)  # at module level
+  Problem: If ANTHROPIC_API_KEY is not set, API_KEY is None.
+           anthropic.Anthropic(api_key=None) raises an error at IMPORT TIME.
+           The script crashes before even printing "usage" instructions.
+  Fix: Moved client init inside main() with explicit key check:
+       if not API_KEY:
+           print("ERROR: ANTHROPIC_API_KEY not set.")
+           sys.exit(1)
+       client = anthropic.Anthropic(api_key=API_KEY)
+
+Bug 12: ZERODIVISIONERROR on empty PDF
+  Code: avg_w = sum(len(c.split()) for c in chunks) // len(chunks)
+  Problem: If PDF extraction fails and chunks = [], len(chunks) = 0.
+           Division by zero → ZeroDivisionError.
+  Fix: Added guard before the calculation:
+       if not chunks:
+           print("ERROR: No text chunks could be extracted from this PDF.")
+           sys.exit(1)
+
+Bug 13: NON-PDF FILE NOT REJECTED in original App.jsx
+  Original: if (file && file.type === 'application/pdf') { setPdfFile(file) }
+  Problem: If user accidentally selects a .docx or .txt file, the condition
+           silently fails — no error message, no feedback.
+           The old pdfFile (if any) remains set.
+  Fix: Added explicit rejection:
+       if (file.type !== 'application/pdf') {
+           alert('Please select a PDF file.')
+           e.target.value = ''
+           return
+       }
+
+Bug 14: BOOK NAME INCLUDES DIRECTORY PATH in merge.py
+  Code: book = f.replace("_training_data.jsonl", "")
+  Problem: glob.glob returns full paths like "books_data/1984_training_data.jsonl"
+           After replace: "books_data/1984" — the directory prefix is included
+  Fix: book = os.path.basename(f).replace("_training_data.jsonl", "")
+       os.path.basename() extracts just the filename: "1984_training_data.jsonl"
+       After replace: "1984" — clean
+
+================================================================================
+PART 7 — PROJECT STATISTICS
+================================================================================
+
+DATA GENERATION:
+  Books processed:               40
+  Total chunks generated:        ~37,000
+  Training examples (filtered):  30,361
+  Quality filter rate:           ~18% rejected (missing sections)
+  Training data file size:       81 MB
+  Claude Haiku API cost:         ~$16 total
+  Time to generate all data:     ~15-20 hours (spread over multiple runs)
+
+MODEL:
+  Base model:                    Qwen2.5-1.5B-Instruct
+  Total parameters:              1.5 billion
+  LoRA rank:                     r=16
+  LoRA alpha:                    32
+  Trainable parameters:          ~15 million (1% of total)
+  Training time:                 ~2 hours (Kaggle T4 GPU)
+  Training platform:             Kaggle (free T4 16 GB VRAM)
+  Training library:              Unsloth + SFTTrainer
+  Final training loss:           ~0.9
+  Final validation loss:         ~1.1
+
+MODEL FILES:
+  LoRA adapter size:             ~85 MB
+  Merged model size:             ~3 GB (float32 HuggingFace format)
+  GGUF Q4_K_M size:              1.6 GB
+  RAM needed at inference:       ~4 GB
+
+APPLICATION:
+  Frontend framework:            React (Vite)
+  Backend framework:             Flask
+  Frontend lines of code:        ~250 (App.jsx) + ~270 (App.css)
+  Backend lines of code:         ~180 (app.py)
+  Python training scripts:       7 files, ~1,000 lines total
+  GitHub repo:                   negianiket11-hub/deepread
+  Time per passage (CPU):        ~4 minutes
+  Max passages in app:           100 (capped)
+
+================================================================================
+PART 8 — INTERVIEW QUESTIONS AND ANSWERS
+================================================================================
+
+================================================================================
+SECTION A — PROJECT-SPECIFIC QUESTIONS
+================================================================================
+
+Q: Tell me about the DeepRead project. (Open-ended warm-up)
+
+A: DeepRead is an end-to-end AI application I built that explains complex book
+   passages in four structured layers: Simple summary, Deep analysis, Real-world
+   example, and Book context. What makes it interesting technically is that I
+   built the entire pipeline — from generating training data with the Claude Haiku
+   API (30,361 examples from 40 books) to fine-tuning a Qwen2.5-1.5B model with
+   QLoRA, converting it to GGUF format, deploying it locally via Ollama, and
+   building a full-stack React + Flask web application. The model runs entirely
+   locally — no cloud API calls during use. I used knowledge distillation, which
+   is the same technique major AI labs use to build efficient small models.
+
+---
+
+Q: Why did you choose to fine-tune a model rather than just calling Claude/GPT-4?
+
+A: Three main reasons: cost, consistency, and capability demonstration.
+   Cost: calling a frontier model for every passage query would cost per-use.
+   With distillation, I paid ~$16 once to generate training data and the inference
+   is now free forever. Consistency: general-purpose models don't reliably produce
+   the exact SIMPLE/DEEP/EXAMPLE/CONTEXT format every time without careful prompting.
+   A fine-tuned model has this format baked in as second nature. And third:
+   building the complete fine-tuning pipeline is a much more impressive demonstration
+   of ML engineering ability than wrapping an API.
+
+---
+
+Q: What is knowledge distillation and how did you use it?
+
+A: Knowledge distillation is transferring capabilities from a large "teacher" model
+   to a small "student" model. The teacher generates training data; the student learns
+   to reproduce it. I used Claude Haiku (teacher) to generate 30,361 structured
+   explanations of book passages, then fine-tuned Qwen2.5-1.5B (student) on those
+   examples. The student model learns the teacher's reasoning style and output format.
+   This is exactly how Meta, Microsoft, and Mistral build their small efficient models.
+
+---
+
+Q: How did you handle the rate limits during data generation?
+
+A: I built a thread-safe sliding window rate limiter. It maintains a list of
+   timestamps of recent API calls, removes entries older than 60 seconds, and
+   sleeps when the count hits the limit. I ran 5 parallel workers with this shared
+   rate limiter to maximize throughput while staying within the 40 requests/minute
+   limit. The lock (threading.Lock) ensures thread safety — without it, two threads
+   could both see "under limit" simultaneously and both proceed, exceeding the limit.
+
+---
+
+Q: How much did it cost to build this project?
+
+A: About $16 total for the Claude Haiku API calls to generate training data.
+   Training was free on Kaggle's T4 GPU (free tier). Model files are free to
+   run locally via Ollama. The app runs for free indefinitely once set up.
+   If I'd used GPT-4 for data generation instead of Haiku, it would have been
+   $300-500. That's the value of choosing the right tool for each stage.
+
+---
+
+Q: What challenges did you face during training?
+
+A: Several serious ones:
+   1. bitsandbytes CUDA incompatibility on Kaggle — fixed by uninstalling it
+      and using Unsloth's built-in quantization.
+   2. DataParallel errors from Kaggle initializing as multi-GPU — fixed with
+      CUDA_VISIBLE_DEVICES="0".
+   3. Out of memory with the original 3B model — switched to 1.5B and reduced
+      batch size.
+   4. BF16 not supported on T4 — fixed with conditional fp16/bf16 selection.
+   5. Chat template mismatch between training (LLaMA format) and inference
+      (ChatML format) — fixed in the final code review.
+
+---
+
+Q: How does the PDF parsing work?
+
+A: In the training pipeline I use PyMuPDF (fitz) which gives page-level access.
+   In the app I use pdfplumber for cleaner text extraction. The key challenge is
+   front matter — every book PDF starts with copyright pages, TOC, dedications.
+   I wrote a find_content_start() function that does a two-pass search: first
+   looking for chapter markers in the first 30 pages, then falling back to the
+   first page with 80+ words that doesn't contain front-matter keywords. Text
+   cleaning removes page numbers, Project Gutenberg headers, and normalizes whitespace.
+
+---
+
+Q: Explain your chunking algorithm.
+
+A: The goal is 150-250 word passages that end at sentence boundaries. I use a
+   multi-strategy approach: first try splitting by double newlines (paragraph breaks).
+   If that produces fewer than 5 units (indicating the PDF uses single newlines or
+   no newlines), fall back to single newlines, then to sentence boundaries. I buffer
+   paragraphs until I hit the target range, then save. If adding a paragraph would
+   overflow, I find the last sentence boundary in the current buffer and split there,
+   carrying the remainder to the next chunk. This prevents mid-sentence breaks.
+
+---
+
+Q: What is GGUF and why did you use it?
+
+A: GGUF is a binary file format for LLMs developed by llama.cpp. It supports
+   built-in quantization, memory-mapped loading (the OS only loads the parts of
+   the model currently needed), and works across platforms. I used Q4_K_M
+   quantization which reduces the model from 3 GB to 1.6 GB with minimal quality
+   loss. The K-quant scheme quantizes weights in blocks, each with its own scale
+   factor, which is more accurate than global quantization. GGUF is the standard
+   format for local LLM deployment with tools like Ollama, LM Studio, and GPT4All.
+
+---
+
+Q: How does the frontend parse the model's output?
+
+A: The model returns a text string like "SIMPLE: ...text... DEEP: ...text..."
+   I use a regex parser that's order-independent and robust to section names
+   appearing inside section text. The pattern (?:^|\n)(SIMPLE|DEEP|EXAMPLE|CONTEXT)
+   anchors matches to line starts only, preventing false matches mid-sentence.
+   The original indexOf approach was fragile — if SIMPLE's text contained the word
+   "DEEP:", it would cut SIMPLE short and corrupt the parsing of all following sections.
+
+================================================================================
+SECTION B — KNOWLEDGE DISTILLATION
+================================================================================
+
+Q: What is the difference between knowledge distillation and regular fine-tuning?
+
+A: Regular fine-tuning uses LABELED HUMAN DATA — experts manually write examples
+   of the desired input→output pairs. Knowledge distillation generates training data
+   AUTOMATICALLY using a larger model. The key distinction: in distillation, the
+   "labels" (outputs) come from the teacher model, not humans. This lets you generate
+   orders of magnitude more training data cheaply. The tradeoff is quality — the
+   student can only be as good as the teacher, and typically falls short because it
+   has fewer parameters to store what it learns.
+
+---
+
+Q: What is "soft label" distillation vs "hard label" distillation?
+
+A: Soft label distillation (Hinton's original method) trains the student on the
+   teacher's full output distribution — not just "the answer is Paris" but
+   "Paris: 90%, Lyon: 4%, London: 3%...". The soft labels contain richer information
+   (Paris is way more likely than London, but Lyon is a reasonable guess).
+   Hard label distillation (what I did) uses only the teacher's final text output
+   as training targets. Simpler to implement and works well for text generation tasks
+   where you want the student to produce specific structured outputs.
+
+---
+
+Q: What are the limitations of knowledge distillation?
+
+A: The student is capped by the teacher's quality. The student also typically
+   underperforms the teacher because it has fewer parameters to store the learned
+   knowledge. In this project: the fine-tuned Qwen2.5-1.5B produces solid
+   explanations but occasionally misses nuance that Claude would catch. Also,
+   the training data is only as good as the prompts given to the teacher —
+   bad prompts produce mediocre training data which produces a poor student model.
+
+================================================================================
+SECTION C — LoRA AND QLORA
+================================================================================
+
+Q: Explain LoRA to a non-technical person.
+
+A: Imagine you hire an expert musician to teach piano. Instead of replacing
+   everything the student knows about music, the teacher adds annotations
+   in the margins of the student's existing sheet music — small adjustments.
+   LoRA works the same way: instead of changing all 1.5 billion weights in the
+   model, you add tiny "adjustment matrices" that modify the model's behavior
+   for your specific task. The original model (sheet music) is untouched;
+   the adjustments (margin notes) are tiny and cheap to store.
+
+---
+
+Q: What is "rank" in LoRA and how do you choose it?
+
+A: Rank controls the expressiveness of the adapter. A rank-1 adapter can only
+   represent one "direction" of change in the weight space. Rank-16 can represent
+   16 independent directions. Higher rank = more capacity = more parameters.
+   Choosing rank: start with r=16 for most tasks, increase to r=32 or r=64 if
+   the model isn't learning the task well, decrease to r=8 or r=4 if you want
+   fewer parameters and your task is simple. For this project, r=16 was sufficient
+   to learn the SIMPLE/DEEP/EXAMPLE/CONTEXT format consistently.
+
+---
+
+Q: What is the difference between LoRA and QLoRA?
+
+A: LoRA adds small trainable adapter matrices while keeping the base model in
+   full or half precision (16/32 bit). QLoRA (Quantized LoRA) also quantizes
+   the BASE MODEL to 4-bit integers (NF4 format), dramatically reducing the
+   memory needed to hold it. The adapter matrices stay in 16-bit for accurate
+   gradient computation. QLoRA makes LoRA accessible on consumer GPUs — you
+   can fine-tune a 7B model on a 24 GB GPU, or a 1.5B model on 16 GB.
+
+---
+
+Q: What is catastrophic forgetting and how did you prevent it?
+
+A: Catastrophic forgetting happens when fine-tuning on a specific task causes
+   the model to "forget" its general capabilities. For example, fine-tuning too
+   hard on book analysis might cause the model to fail at basic arithmetic.
+   Prevention methods used in this project:
+   1. LoRA rather than full fine-tuning (the base model weights are frozen)
+   2. Low learning rate (2e-4) — small, gentle updates
+   3. Only 2 epochs — don't over-train
+   4. Diverse training data (40 books) — not too narrow a domain
+   5. The base model's general capabilities are preserved because LoRA's
+      adapter matrices are additive corrections, not replacements.
+
+---
+
+Q: What are target_modules in LoRA and how did you choose them?
+
+A: target_modules specifies which layers receive LoRA adapters. In this project:
+   ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+
+   q/k/v are the Query, Key, Value projections in self-attention — the core
+   of how the model determines relationships between tokens. Adding LoRA here
+   changes what the model attends to.
+
+   o_proj is the output projection from the attention layer.
+
+   gate/up/down are the Feed-Forward Network layers — where token-level
+   processing happens.
+
+   Training all 7 types gives the model maximum flexibility. You could use
+   fewer (just q_proj, v_proj) for even smaller adapters with some quality tradeoff.
+
+================================================================================
+SECTION D — QUANTIZATION
+================================================================================
+
+Q: What is quantization in the context of LLMs?
+
+A: Quantization reduces the precision of model weights from floating-point numbers
+   to integers. Standard float32 uses 4 bytes per weight; 4-bit quantization uses
+   0.5 bytes per weight — 8x compression. The process: for a block of weights,
+   find the range [min, max], map them to integers 0-15 (for 4-bit), store the
+   integers plus the scale and offset. At inference time, dequantize on the fly.
+   The quality loss is surprisingly small for text generation because modern LLMs
+   are robust to small weight perturbations.
+
+---
+
+Q: What is the difference between Q4_K_M and Q4_0?
+
+A: Q4_0 is simple 4-bit quantization: every weight quantized with a single global
+   scale per block of 32 weights.
+   Q4_K_M (K-quant) is smarter: quantizes weights in blocks with higher-quality
+   scale factors that are themselves quantized in a hierarchy (hence K = "k-quant").
+   The _M (medium) suffix means medium quality for the scale quantization.
+   Q4_K_M typically outperforms Q4_0 significantly in quality while having similar
+   file size. Always prefer K-quants over the older _0 variants.
+
+---
+
+Q: At what point does quantization hurt performance significantly?
+
+A: For most language models and generative tasks:
+   - Q8_0: essentially lossless, same as float16
+   - Q6_K: near lossless, almost identical output
+   - Q5_K_M: very high quality, minor differences
+   - Q4_K_M: minimal loss for most tasks (used in this project)
+   - Q3_K_M: noticeable quality loss, some tasks degrade
+   - Q2_K: significant quality loss, only for extreme memory constraints
+
+   For structured output generation (our SIMPLE/DEEP/EXAMPLE/CONTEXT format),
+   Q4_K_M is typically fine because the format learning is robust to small
+   weight perturbations.
+
+================================================================================
+SECTION E — LLM TRAINING CONCEPTS
+================================================================================
+
+Q: What is SFT (Supervised Fine-Tuning) and how is it different from pretraining?
+
+A: Pretraining: train on a massive corpus (web text, books, code) to predict the
+   next token. The model learns general language capabilities. Training objective:
+   minimize loss on ALL tokens in the text.
+
+   SFT: train on curated instruction→response pairs. The model learns to follow
+   instructions in a specific format. Training objective: minimize loss only on
+   the RESPONSE tokens (not the instruction/system prompt tokens).
+
+   Why only train on response tokens? During pretraining, every token is equally
+   important. In SFT, the instruction format is always the same boilerplate — no
+   need for the model to "learn" it again. Training only on responses focuses
+   learning on producing the desired output.
+
+---
+
+Q: What is a learning rate scheduler and why is cosine preferred?
+
+A: A scheduler changes the learning rate during training.
+   Fixed LR: same step size throughout. May be too large at the end (overshoots).
+   Linear decay: decreases linearly from start to end.
+   Cosine decay: follows a cosine curve — decreases slowly at first, faster in
+   the middle, then levels off near zero.
+
+   Why cosine: Early in training, the model is far from optimal and needs larger
+   steps to converge. Near the end, it's close to optimal and needs small steps
+   to fine-tune without overshooting. The cosine curve naturally provides this
+   behavior — large steps when needed, small steps at the end.
+
+---
+
+Q: What is gradient accumulation?
+
+A: Normally: process batch → compute gradients → update weights.
+   Gradient accumulation: process mini-batch → accumulate gradients → repeat N times
+   → then update weights (with the sum of accumulated gradients).
+
+   Effect: mathematically equivalent to training with a batch N times larger,
+   but using only 1/N the memory per step.
+
+   Example in this project: batch_size=4, accumulation_steps=4.
+   Effective batch = 16. Memory usage = as if batch_size=4.
+
+   Tradeoff: takes N times longer per effective update (4 forward passes instead
+   of 1). But if you're memory-limited, this is the only way to get larger batches.
+
+---
+
+Q: What is the role of the warmup steps in training?
+
+A: At the very start of training, the model hasn't "seen" any training data yet.
+   The gradients computed from the first few batches are highly variable (noisy).
+   Making large weight updates based on noisy gradients can push the model into
+   a bad region of parameter space early on, from which it's hard to recover.
+
+   Warmup linearly increases the learning rate from 0 to its target value over the
+   first N steps. The first 100 steps are taken with very small learning rates
+   (≈0), gradually increasing. By the time the LR reaches full value, the gradient
+   estimates are more reliable (the model has seen more data).
+
+---
+
+Q: What is the difference between training loss and validation loss?
+
+A: Training loss: how well the model predicts the training data it was trained on.
+   Validation loss: how well the model predicts a HELD-OUT set it has never seen.
+
+   Healthy training: both decrease together.
+   Overfitting: training loss decreases but validation loss increases or stops
+   decreasing. Model is memorizing training data rather than generalizing.
+
+   In this project: training loss ~0.9, validation loss ~1.1.
+   The small gap is normal and acceptable. The validation set is a random 10%
+   of the 30,361 examples — different book passages not seen during training.
+
+---
+
+Q: What is the purpose of the system prompt in a language model?
+
+A: The system prompt is an instruction given to the model at the start of every
+   conversation, before the user's message. It sets the model's "role" and behavior.
+
+   In this project's Modelfile:
+   SYSTEM "You are an expert at explaining complex and dense books deeply and simply..."
+
+   Without a system prompt, the model would respond as a general-purpose assistant.
+   The system prompt primes it to think in the framework of literary analysis,
+   making the SIMPLE/DEEP/EXAMPLE/CONTEXT format more natural to produce.
+
+   The system prompt is part of the training template — the model was trained with
+   this exact system message appearing before every example, so it's conditioned
+   to produce book analysis format when it sees this message.
+
+================================================================================
+SECTION F — SYSTEM DESIGN
+================================================================================
+
+Q: How would you scale this application to serve 10,000 concurrent users?
+
+A: The current architecture (local Ollama on CPU) is single-user by design.
+   To scale:
+
+   1. Replace local Ollama with a GPU inference server (vLLM or TGI — Text
+      Generation Inference by HuggingFace). These can serve multiple requests
+      concurrently using batching.
+
+   2. Multiple GPU instances behind a load balancer (nginx or AWS ALB).
+
+   3. Cache frequently-requested book analyses in Redis or a database.
+      If 1000 users upload "1984", don't analyse it 1000 times.
+
+   4. Queue-based architecture: user submits PDF → job added to Celery queue
+      → worker processes it → result stored in DB → browser polls or uses SSE
+      to get result when ready.
+
+   5. Store model in a shared NFS/S3 mount so all GPU workers access the same GGUF.
+
+   6. CDN for static frontend assets (React bundle).
+
+---
+
+Q: What would you change about the architecture if you were rebuilding it today?
+
+A: Several things:
+
+   1. Async Flask or switch to FastAPI (fully async framework). Current Flask
+      is synchronous — each request blocks a thread while waiting for Ollama.
+      FastAPI with async/await handles 10x more concurrent requests with the
+      same server.
+
+   2. Database persistence. Currently all results are in-memory (lost on refresh).
+      SQLite for local use, PostgreSQL for production.
+
+   3. Real streaming. Use Ollama's streaming API properly with an async server.
+      Each token could stream to the browser as it's generated.
+
+   4. Better model: train on 400 books instead of 40. Use a teacher/student
+      curriculum where Claude grades the student's outputs and provides corrections.
+
+   5. Authentication + user sessions so multiple people can use the same instance.
+
+---
+
+Q: How does CORS work and why is it needed here?
+
+A: CORS (Cross-Origin Resource Sharing) is a browser security policy.
+
+   "Origin" = protocol + domain + port. http://localhost:5173 and
+   http://localhost:5000 are DIFFERENT origins (different ports).
+
+   By default, browsers block JavaScript from making requests to a different origin
+   than the page's own origin. This prevents malicious websites from making
+   API calls to banking sites using your cookies.
+
+   To allow cross-origin requests, the SERVER must respond with:
+   Access-Control-Allow-Origin: http://localhost:5173 (or *)
+
+   flask-cors adds this header to every response.
+   Without it, the browser would receive the response but REFUSE to give it to
+   JavaScript with a CORS error.
+
+   Note: CORS is enforced by the BROWSER, not the server. A direct curl or
+   Postman request to the Flask API works regardless of CORS headers.
+
+---
+
+Q: Why did you use multipart form data instead of JSON for the file upload?
+
+A: JSON can only contain text (base64-encoded binary is technically possible but
+   inefficient). File uploads require binary data transmission.
+
+   Multipart form data is the standard HTTP mechanism for mixing text fields
+   and binary files in a single request. Each "part" has its own Content-Type
+   and boundary markers separating parts.
+
+   The frontend uses FormData:
+     const formData = new FormData()
+     formData.append('pdf', pdfFile)
+     formData.append('book_name', bookName)
+
+   Flask receives it via request.files['pdf'] (the binary file) and
+   request.form.get('book_name') (the text fields).
+
+================================================================================
+SECTION G — PYTHON AND BACKEND
+================================================================================
+
+Q: What is the difference between Threading and Multiprocessing in Python?
+
+A: Threading: multiple threads share the same memory space and Python interpreter.
+   Fast to create, low memory overhead. BUT: Python's GIL (Global Interpreter Lock)
+   prevents true parallel CPU execution. Only one thread runs Python bytecode at a time.
+   Threading is useful for I/O-bound tasks (network requests, file reads) where threads
+   spend most time waiting, not computing.
+
+   Multiprocessing: multiple independent processes, each with their own Python interpreter
+   and memory. True parallel CPU execution. Higher overhead (copying memory between
+   processes is expensive). Used for CPU-bound tasks (image processing, numerical computation).
+
+   This project uses threading for API calls to Claude — these are I/O-bound (waiting
+   for HTTP responses), so threading provides genuine concurrency despite the GIL.
+
+---
+
+Q: What is a context manager (with statement) in Python?
+
+A: A context manager defines setup and teardown actions for a block of code.
+   The "with" statement guarantees that the teardown runs even if an exception occurs.
+
+   with open(f, encoding='utf-8') as fh:
+       for line in fh:
+           ...
+
+   Equivalent to:
+   fh = open(f, encoding='utf-8')
+   try:
+       for line in fh:
+           ...
+   finally:
+       fh.close()  # ALWAYS runs, even if exception occurs
+
+   Without context manager, if an exception occurs while reading, the file handle
+   is not closed. On Windows this can cause "file in use" errors for subsequent
+   operations. Always use "with open(...)" for file operations.
+
+---
+
+Q: What is the difference between r'' and a regular string in Python?
+
+A: r'' is a "raw string" — backslashes are NOT treated as escape characters.
+
+   Normal string: "c:\Users\Aniket" → \U is treated as unicode escape → WRONG
+   Raw string:    r"c:\Users\Aniket" → backslash is literal → CORRECT
+
+   Used for Windows paths and regex patterns:
+   r'\n' = two characters: backslash and n (regex for any whitespace)
+   '\n'  = one character: newline
+
+---
+
+Q: What is os.path.abspath(__file__) doing?
+
+A: __file__ is Python's built-in variable containing the CURRENT SCRIPT'S PATH.
+   It may be relative: "./main.py" or absolute: "/home/user/project/main.py"
+
+   os.path.abspath() resolves relative paths to absolute paths using the current
+   working directory. It also normalizes ".." and "." in paths.
+
+   Combined:
+   os.path.abspath(__file__)  → always gives the full absolute path to the script
+   os.path.dirname(...)       → strips the filename, gives the directory
+   os.path.join(..., "folder") → appends a subfolder name
+
+   Result: the path to a sibling folder, relative to where the script lives —
+   works regardless of where Python is run from.
+
+---
+
+Q: What is Flask's jsonify and why use it instead of json.dumps?
+
+A: json.dumps(data) returns a Python string.
+   jsonify(data) returns a Flask Response object with:
+   - Content-Type: application/json header (tells browser this is JSON)
+   - The JSON-serialized data as the body
+   - Proper HTTP response structure
+
+   Without the Content-Type header, the browser might not parse the response
+   as JSON. jsonify handles all of this automatically.
+
+================================================================================
+SECTION H — REACT AND FRONTEND
+================================================================================
+
+Q: What is the difference between state and props in React?
+
+A: State: data that belongs to a component and can change over time.
+   When state changes, React re-renders the component.
+   Managed with useState hook.
+
+   Props: data passed FROM a parent component TO a child component.
+   Read-only from the child's perspective.
+   Used for configuration and data flow.
+
+   In this project:
+   State: pdfFile, bookName, results, status, errorMsg — all belong to App.jsx
+   and change as the user interacts with the app.
+   Props: not heavily used because it's a single-component app. In a larger app,
+   you'd pass results down to a ResultsPanel component via props.
+
+---
+
+Q: What is useRef and how is it used differently from useState?
+
+A: useState: triggers a RE-RENDER when the value changes. Used for values that
+   affect what's displayed on screen.
+
+   useRef: stores a mutable value that does NOT trigger re-renders. Used for:
+   1. References to DOM elements: fileInputRef.current = the <input> element
+      fileInputRef.current.click() — programmatically triggers the file picker
+   2. Mutable values that don't need to cause re-renders (timers, interval IDs)
+
+   In this project:
+   fileInputRef = points to the hidden <input type="file"> element
+   Used to programmatically open the file picker when the styled drop zone is clicked.
+
+---
+
+Q: What is event bubbling and how does it affect the file upload implementation?
+
+A: Event bubbling: when you click a nested element, the click event "bubbles up"
+   to parent elements too.
+
+   In the file upload:
+     <div onClick={() => fileInputRef.current.click()}>
+       <input type="file" hidden ... />
+     </div>
+
+   The <input> is hidden but the <div> is visible and styled.
+   Clicking the <div> triggers onClick which calls .click() on the hidden input.
+   This opens the OS file picker dialog.
+
+   Potential bubbling issue: if the hidden input's onChange caused a click event
+   that bubbled to the div → div clicked → .click() again → infinite loop.
+   But this doesn't happen because onChange and onClick are different events.
+
+---
+
+Q: What is the CSS box model?
+
+A: Every HTML element is a rectangular box with:
+   - Content: the actual text/images (width × height)
+   - Padding: space INSIDE the box, between content and border
+   - Border: the visible line around the box
+   - Margin: space OUTSIDE the box, between this box and adjacent elements
+
+   box-sizing: border-box (set globally with * { box-sizing: border-box })
+   makes width/height include padding and border.
+   Default box-sizing: content-box means width only includes content,
+   and adding padding increases the total element size (confusing).
+   border-box makes layout predictable — what you set is what you get.
+
+---
+
+Q: What is Flexbox and how is it used in this project?
+
+A: Flexbox is a CSS layout model for arranging items in a row or column.
+   Key properties:
+
+   display: flex — enables flexbox on a container
+   flex-direction: row/column — main axis direction
+   justify-content: space-between/center/flex-start — main axis alignment
+   align-items: center/stretch/flex-start — cross axis alignment
+   gap: 12px — space between flex items
+   flex: 1 — item grows to fill available space
+   flex-shrink: 0 — item doesn't shrink below its natural size
+   flex-wrap: wrap — items wrap to next line if they don't fit
+
+   In this project:
+   .file-row { display: flex; gap: 12px } — upload zone and book title side by side
+   .passage-row { display: flex } — passage text and analysis side by side
+   .results-header { display: flex; justify-content: space-between } — title and button
+
+================================================================================
+SECTION I — GENERAL ML AND AI
+================================================================================
+
+Q: What is a transformer architecture? Explain at a high level.
+
+A: Transformers are the architecture used by all modern language models (GPT, BERT,
+   LLaMA, etc.). Introduced in 2017 by Vaswani et al. ("Attention Is All You Need").
+
+   Key components:
+   1. Tokenizer: converts text to numbers (token IDs from a vocabulary)
+   2. Embedding layer: maps token IDs to dense vectors (typically 1024-4096 dimensions)
+   3. Self-attention layers: allows each token to "see" all other tokens and weigh
+      how much attention to pay to each one
+   4. Feed-forward layers: processes each token independently after attention
+   5. Layer normalization: stabilizes training
+   6. Residual connections: skip connections that allow gradients to flow backward
+
+   Self-attention is the key innovation. Before transformers, RNNs processed
+   text sequentially (slow, hard to learn long-range dependencies).
+   Self-attention processes all positions simultaneously and can directly connect
+   any two tokens regardless of distance in the text.
+
+---
+
+Q: What is the difference between encoder-only, decoder-only, and encoder-decoder models?
+
+A: Encoder-only (BERT-style): processes text bidirectionally. Can see all tokens
+   in both directions. Good for classification, embedding, understanding tasks.
+   Not for text generation.
+
+   Decoder-only (GPT/LLaMA/Qwen-style): processes text left to right (causal).
+   Each token can only see previous tokens. The standard architecture for text
+   generation. During training: predict next token. During inference: generate
+   token by token.
+
+   Encoder-decoder (T5/BART-style): encoder processes input bidirectionally,
+   decoder generates output causally based on encoder's representation. Good for
+   translation, summarization — tasks with distinct input and output sequences.
+
+   This project uses Qwen2.5 which is decoder-only, like most modern LLMs.
+
+---
+
+Q: What is tokenization and why does it matter?
+
+A: Tokenization is the process of splitting text into "tokens" — the fundamental
+   units processed by the model.
+
+   Modern models use Byte Pair Encoding (BPE) or similar:
+   - Common words: "the" = 1 token
+   - Rare words: "Dostoevsky" = ["D", "ost", "oy", "ev", "sky"] = 5 tokens
+   - Numbers: "2024" = ["202", "4"] = 2 tokens
+
+   Why it matters:
+   1. Context window is in TOKENS not words. "I have 32,768 token context" means
+      roughly 24,000 words.
+   2. Cost of API calls is per token.
+   3. Model doesn't understand characters, only tokens — which affects how it
+      handles unusual spelling, numbers, or multilingual text.
+
+---
+
+Q: What is overfitting and how do you detect and prevent it?
+
+A: Overfitting: the model memorizes training data instead of learning generalizable
+   patterns. It performs well on training data but poorly on new data.
+
+   Detection: training loss decreases but validation loss plateaus or increases.
+
+   Prevention:
+   1. Early stopping: stop training when validation loss stops improving
+   2. Regularization: dropout (randomly zero out neurons during training) — used
+      in this project with lora_dropout=0.05
+   3. More/diverse training data: harder to memorize with 30,000 varied examples
+   4. Smaller model or fewer parameters: less capacity to memorize
+   5. Fewer training epochs: stop before the model starts memorizing
+
+---
+
+Q: What is the attention mechanism and why is it important?
+
+A: Attention allows the model to weigh the importance of different input tokens
+   when generating each output token.
+
+   For "The cat sat on the mat because it was tired", when the model encounters
+   "it", attention determines that "it" refers to "cat" (not "mat"). The model
+   learns that when generating a pronoun, it should attend to the earlier noun.
+
+   Mathematically:
+   Q (query) = "what am I looking for?"
+   K (key) = "what do I represent?"
+   V (value) = "what information do I carry?"
+
+   Attention_score = softmax(Q × K^T / sqrt(d_k))
+   Output = Attention_score × V
+
+   The Q, K, V are all learned during training. LoRA primarily modifies these
+   matrices because they control what the model "looks for" and "focuses on."
+
+---
+
+Q: What is the difference between GPU training and CPU inference?
+
+A: GPU training: uses parallelism to compute gradients across thousands of
+   CUDA cores simultaneously. Batch processing (multiple examples at once).
+   Requires float16/32 for accurate gradient computation. Very fast.
+
+   CPU inference: runs one (or few) sequences through the model. Quantized to
+   4-bit integers which CPUs handle efficiently. Slower than GPU but sufficient
+   for single-user local deployment. 4 minutes per passage on CPU is acceptable
+   for this use case.
+
+   The Kaggle T4 GPU (~16 GB VRAM) trains 27,000 examples in 2 hours.
+   The same calculation on a CPU would take weeks.
+
+================================================================================
+SECTION J — BEHAVIOURAL / STORY QUESTIONS
+================================================================================
+
+Q: Tell me about a technical challenge you overcame in this project.
+
+A: The most memorable was the chat template mismatch. After training the model
+   on Kaggle, I ran test_model.py and got completely incoherent output — the model
+   would generate random text instead of the structured SIMPLE/DEEP/EXAMPLE/CONTEXT
+   format. The model loss had looked good during training. I spent hours debugging
+   the inference code thinking the problem was there. Eventually I noticed that
+   colab_train.py was using LLaMA's chat format (<|system|>, <|user|>) but every
+   inference script and the Modelfile was using Qwen's ChatML format (<|im_start|>).
+
+   The model was trained to respond to one signal and being given a completely
+   different signal at inference time. Fixing the training template immediately
+   restored the expected structured output. Lesson: always verify the exact token
+   format is identical between training and deployment.
+
+---
+
+Q: What did you learn from this project?
+
+A: Several things beyond just the technical skills:
+
+   1. The entire ML pipeline is what matters. Most ML courses teach model training.
+      This project forced me to think about data quality, infrastructure (Ollama),
+      quantization, and UX — the complete product.
+
+   2. Data quality is more important than model quality. 30,361 well-structured
+      training examples from a carefully designed prompt was more impactful than
+      any model architecture choice.
+
+   3. Debugging LLMs is different from debugging regular software. There are no
+      stack traces when the model produces wrong output — you have to reason about
+      which component in the pipeline could cause the symptom you're seeing.
+
+   4. Small models with good training data can be surprisingly capable. Qwen2.5-1.5B
+      produces literary analysis that would have required GPT-3 just 2 years ago.
+
+---
+
+Q: If you had to do this project again, what would you do differently?
+
+A: Three main things:
+
+   1. Use structured output schemas from the start. Instead of parsing free-text
+      SIMPLE:/DEEP: from the model, I'd configure the model to output JSON:
+      {"simple": "...", "deep": "...", ...}. Eliminates all parsing issues.
+
+   2. Build evaluation first. I checked output quality manually. A proper automated
+      evaluation (BLEU score, human preference score, format consistency rate)
+      would have given me objective signals during training iteration.
+
+   3. Version control the model, not just the code. The LoRA adapter is the most
+      valuable artifact of this project. I should have used DVC (Data Version Control)
+      or MLflow to track model versions, training configs, and evaluation metrics
+      together. Currently they exist only on my local machine.
+
+---
+
+Q: How would you explain this project to a non-technical hiring manager?
+
+A: I built an AI-powered reading companion that explains any book to you as you
+   read it. You upload a PDF, and for every passage in the book, the AI tells you
+   what it means in plain language, what the author is really saying beneath the
+   surface, gives you a modern real-life example to make it click, and explains
+   how it fits into the book's bigger picture.
+
+   What makes it technically impressive: I didn't just use an existing AI service.
+   I built the AI myself — from collecting training data to running the model on
+   my own laptop, free. This is the same technique that AI companies like Meta and
+   Mistral use to build their models, scaled down to a single person with a laptop
+   and a $16 API budget.
+
+================================================================================
+PART 9 — HOW TO RUN THE APP
+================================================================================
+
+ONE-TIME SETUP:
+
+1. Install Ollama: download from ollama.com
+
+2. Create the model (from project root):
+   ollama create book-explainer -f Modelfile
+
+3. Install Python dependencies:
+   cd backend
+   pip install -r requirements.txt
+
+4. Install frontend dependencies:
+   cd frontend
+   npm install
+
+RUNNING THE APP (3 terminals):
+
+Terminal 1 — Ollama:
+  ollama serve
+
+Terminal 2 — Flask backend:
+  cd backend
+  python app.py
+  (should show: Running on http://127.0.0.1:5000)
+
+Terminal 3 — React frontend:
+  cd frontend
+  npm run dev
+  (should show: Local: http://localhost:5173)
+
+Open browser at http://localhost:5173
+
+USING THE APP:
+  1. Click the upload area → select a PDF book
+  2. The title auto-fills (edit if needed)
+  3. Choose number of passages (start with 5 to test)
+  4. Click "Analyse Book"
+  5. Wait (~4 mins per passage on CPU)
+  6. Read the side-by-side analysis
+  7. Click "Download PDF" to save the analysis
+
+TROUBLESHOOTING:
+  "Cannot connect to backend" → Flask isn't running (Terminal 2)
+  "Ollama is not running"     → ollama serve in Terminal 1
+  "Model not found"           → ollama create book-explainer -f Modelfile
+  "Could not extract text"    → PDF is scanned image-only, no text layer
+
+================================================================================
+END OF DOCUMENT
+================================================================================
+
+Key technologies mastered in this project:
+  Knowledge Distillation | QLoRA | GGUF Quantization | Ollama | Flask
+  React + Vite | pdfplumber | PyMuPDF | Unsloth | HuggingFace PEFT
+  ThreadPoolExecutor | Rate Limiting | jsPDF | Flexbox | CSS animations
+
+This project demonstrates the COMPLETE ML product lifecycle:
+  Idea → Data → Training → Optimization → Deployment → Application → Code Quality
+
+================================================================================
