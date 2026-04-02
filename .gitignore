@@ -1,0 +1,31 @@
+# Model files (too large for GitHub — host on HuggingFace)
+*.gguf
+book_explainer_merged/
+book_explainer_qwen/
+training_data_final.jsonl
+
+# Training data & books (copyright + large files)
+books_data/
+
+# External tools
+llama.cpp/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.env
+venv/
+.venv/
+*.egg-info/
+dist/
+build/
+
+# Node
+frontend/node_modules/
+frontend/dist/
+frontend/.env
+
+# OS
+.DS_Store
+Thumbs.db

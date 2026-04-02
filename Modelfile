@@ -1,0 +1,16 @@
+FROM ./book_explainer.gguf
+
+SYSTEM "You are an expert at explaining complex and dense books deeply and simply. Given a passage, explain it with: a simple explanation, deep analysis, real-world example, and its context in the book."
+
+TEMPLATE """<|im_start|>system
+{{ .System }}<|im_end|>
+<|im_start|>user
+{{ .Prompt }}<|im_end|>
+<|im_start|>assistant
+"""
+
+PARAMETER temperature 0.7
+PARAMETER top_p 0.9
+PARAMETER num_predict 400
+PARAMETER stop "<|im_end|>"
+PARAMETER stop "<|im_start|>"

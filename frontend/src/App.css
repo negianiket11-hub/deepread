@@ -1,0 +1,268 @@
+@import url('https://fonts.googleapis.com/css2?family=Merriweather:ital,wght@0,400;0,700;1,400&family=Inter:wght@400;500;600;700&display=swap');
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  font-family: 'Inter', sans-serif;
+  background: #0f0f13;
+  color: #e8e8e8;
+  min-height: 100vh;
+}
+
+.app { max-width: 100%; margin: 0; padding: 36px 48px; }
+
+/* ── Header ── */
+header {
+  text-align: center;
+  margin-bottom: 36px;
+  padding-bottom: 28px;
+  border-bottom: 1px solid #222230;
+}
+header h1 {
+  font-family: 'Merriweather', serif;
+  font-size: 2.4rem;
+  color: #f0f0ff;
+  letter-spacing: -0.5px;
+}
+header p { color: #666; margin-top: 8px; font-size: 0.95rem; }
+
+/* ── Upload box ── */
+.upload-box {
+  background: #16161f;
+  border: 1px solid #222230;
+  border-radius: 16px;
+  padding: 24px 28px;
+  margin-bottom: 28px;
+}
+
+.file-row { display: flex; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+
+.drop-zone {
+  flex: 1;
+  min-width: 200px;
+  border: 1.5px dashed #333344;
+  border-radius: 10px;
+  padding: 14px 18px;
+  cursor: pointer;
+  color: #555;
+  transition: all 0.2s;
+  font-size: 0.9rem;
+}
+.drop-zone:hover { border-color: #6366f1; color: #6366f1; }
+.drop-zone.has-file { border-color: #22c55e; color: #22c55e; background: #0d1f12; }
+
+.book-input {
+  flex: 1;
+  min-width: 180px;
+  padding: 12px 16px;
+  background: #0f0f13;
+  border: 1.5px solid #222230;
+  border-radius: 10px;
+  font-size: 0.9rem;
+  color: #e8e8e8;
+  outline: none;
+}
+.book-input:focus { border-color: #6366f1; }
+.book-input::placeholder { color: #444; }
+
+.chunks-row { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; font-size: 0.88rem; color: #555; }
+.chunks-row select {
+  padding: 8px 12px;
+  background: #0f0f13;
+  border: 1.5px solid #222230;
+  border-radius: 8px;
+  font-size: 0.88rem;
+  color: #aaa;
+  outline: none;
+  cursor: pointer;
+}
+.chunks-row select:focus { border-color: #6366f1; }
+
+.analyse-btn {
+  width: 100%;
+  padding: 14px;
+  background: #6366f1;
+  color: white;
+  border: none;
+  border-radius: 10px;
+  font-size: 0.95rem;
+  font-weight: 600;
+  cursor: pointer;
+  letter-spacing: 0.3px;
+  transition: background 0.2s, transform 0.1s;
+}
+.analyse-btn:hover:not(:disabled) { background: #4f46e5; transform: translateY(-1px); }
+.analyse-btn:disabled { background: #2a2a40; color: #555; cursor: not-allowed; }
+
+/* ── Progress ── */
+.progress-box {
+  background: #16161f;
+  border: 1px solid #222230;
+  border-radius: 12px;
+  padding: 20px;
+  margin-bottom: 24px;
+}
+.progress-bar { background: #1e1e2e; border-radius: 99px; height: 6px; overflow: hidden; margin-bottom: 12px; }
+.progress-fill { height: 100%; background: linear-gradient(90deg, #6366f1, #a855f7); border-radius: 99px; }
+@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.3; } }
+.progress-box p { text-align: center; color: #555; font-size: 0.88rem; }
+
+/* ── Error ── */
+.error-box {
+  background: #1f0f0f;
+  border: 1px solid #7f1d1d;
+  border-radius: 10px;
+  padding: 14px 18px;
+  color: #f87171;
+  margin-bottom: 20px;
+  font-size: 0.9rem;
+}
+
+/* ── Results header ── */
+.results-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 28px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid #222230;
+}
+.results-header h2 { font-size: 1.1rem; color: #aaa; font-weight: 500; }
+
+.download-btn {
+  padding: 9px 20px;
+  background: transparent;
+  color: #22c55e;
+  border: 1.5px solid #22c55e;
+  border-radius: 8px;
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+.download-btn:hover { background: #22c55e; color: #000; }
+
+/* ── Reader layout ── */
+.reader-layout { display: flex; flex-direction: column; gap: 0; }
+
+.passage-row {
+  display: flex;
+  gap: 0;
+  border-bottom: 1px solid #1a1a26;
+  padding: 36px 0;
+}
+.passage-row:first-child { padding-top: 0; }
+.passage-row:last-child { border-bottom: none; }
+
+.passage-col {
+  flex: 1;
+  padding-right: 48px;
+  display: flex;
+  gap: 16px;
+}
+
+.para-num {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: #333344;
+  min-width: 20px;
+  padding-top: 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.passage-para {
+  font-family: 'Merriweather', serif;
+  font-size: 1rem;
+  line-height: 2;
+  color: #c8c8d8;
+  margin: 0;
+}
+
+.analysis-col {
+  width: 44%;
+  flex-shrink: 0;
+  padding-left: 48px;
+  border-left: 1px solid #1a1a26;
+}
+
+.analysis-label {
+  font-size: 0.65rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 1.5px;
+  color: #6366f1;
+  margin-bottom: 14px;
+}
+
+/* ── Analysis flow ── */
+.analysis-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  position: relative;
+}
+
+/* Vertical connecting line */
+.analysis-flow::before {
+  content: '';
+  position: absolute;
+  left: 7px;
+  top: 12px;
+  bottom: 12px;
+  width: 1px;
+  background: linear-gradient(to bottom, #4ade80, #f87171, #818cf8, #fbbf24);
+  opacity: 0.3;
+}
+
+.flow-item {
+  padding: 14px 14px 14px 28px;
+  border-radius: 10px;
+  margin-bottom: 8px;
+  position: relative;
+}
+
+.flow-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+
+.flow-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  position: absolute;
+  left: 4px;
+  top: 18px;
+  flex-shrink: 0;
+}
+
+.flow-header span {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+}
+
+.flow-item p {
+  font-size: 0.85rem;
+  line-height: 1.75;
+  color: #999;
+}
+
+.flow-item.simple  { background: #0d1f14; }
+.simple-dot        { background: #4ade80; box-shadow: 0 0 6px #4ade8066; }
+.flow-item.simple .flow-header span  { color: #4ade80; }
+
+.flow-item.deep    { background: #1f0e0e; }
+.deep-dot          { background: #f87171; box-shadow: 0 0 6px #f8717166; }
+.flow-item.deep .flow-header span    { color: #f87171; }
+
+.flow-item.example { background: #0d1022; }
+.example-dot       { background: #818cf8; box-shadow: 0 0 6px #818cf866; }
+.flow-item.example .flow-header span { color: #818cf8; }
+
+.flow-item.context { background: #1a1608; }
+.context-dot       { background: #fbbf24; box-shadow: 0 0 6px #fbbf2466; }
+.flow-item.context .flow-header span { color: #fbbf24; }
