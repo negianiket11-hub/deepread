@@ -390,100 +390,860 @@ What is 81 MB?
 STEP 5:  colab_train.py — Kaggle T4 GPU, Unsloth, QLoRA  →  LoRA adapter
 ────────────────────────────────────────────────────────────────────────────────
 
+════════════════════════════════════════════════════════════════════════════════
+BACKGROUND: KEY TOOLS AND CONCEPTS
+════════════════════════════════════════════════════════════════════════════════
+
 What is colab_train.py?
   A Python script containing the fine-tuning code for the model. It was designed
-  to be pasted cell-by-cell into a Kaggle notebook (an online Python environment
-  that gives you free access to a GPU).
+  to be pasted cell-by-cell into a Kaggle notebook. Each "CELL" block in the file
+  corresponds to one cell in the Kaggle notebook — you paste one block, run it,
+  wait for it to finish, then paste the next.
 
 What is Kaggle?
-  Kaggle is a website (owned by Google) that data scientists use for machine
-  learning competitions and datasets. They offer a FREE Jupyter Notebook
-  environment with GPU access — specifically the NVIDIA T4 GPU with 16 GB of
-  video RAM. You get 30 GPU hours per week for free. This is what was used to
-  train the model.
+  Kaggle is a website (owned by Google) originally built for data science
+  competitions. Over time it became a general platform for ML work. It offers:
+    - Free cloud Jupyter Notebooks with GPU access
+    - A dataset hosting platform
+    - Community notebooks and discussion forums
+    - The NVIDIA T4 GPU (16 GB VRAM) for free — 30 GPU hours per week
+
+  Website: kaggle.com
+  You sign up with a Google account. No credit card needed for the free GPU tier.
 
 What is Google Colab?
-  Similar to Kaggle — an online Jupyter Notebook environment with free GPU access.
-  Colab's free tier has less reliable GPU availability. Kaggle's T4 was more
-  consistently available, which is why Kaggle was used.
+  Similar to Kaggle — Google's own cloud Jupyter Notebook environment.
+  Also offers free GPU access but on a less predictable schedule.
+  The free tier often disconnects sessions after 90 minutes of inactivity.
+  Kaggle was preferred for this project because:
+    - More predictable GPU availability
+    - Sessions last up to 12 hours
+    - 30 GPU hours/week is a generous and consistent allocation
 
 What is a Jupyter Notebook?
-  An interactive Python environment where you write and run code in "cells" —
-  small blocks that you execute one at a time. Results appear immediately below
-  each cell. Popular for data science and ML because you can inspect intermediate
-  results without running the entire script from scratch.
+  An interactive Python environment made of "cells". Each cell is an independent
+  block of code you run separately. Results appear directly below each cell.
+
+  Why this is useful for ML training:
+    - Run cell 1 (install libraries) once, never re-run it when debugging cell 4
+    - Inspect intermediate results: print(len(dataset)) between cells
+    - If training crashes halfway, you don't lose the model loading step
+    - You can rerun only the failed cell without repeating expensive steps
+
+  The notebook runs on Kaggle's server, not your laptop. Even if you close your
+  browser, the code keeps running on Kaggle's machine (for up to 12 hours).
 
 What is a GPU?
   GPU = Graphics Processing Unit. Originally designed for rendering video game
-  graphics, GPUs turned out to be excellent for machine learning because they
-  can perform thousands of mathematical operations simultaneously (parallel
-  computation). A modern GPU has 2,000-10,000+ cores running at once.
+  graphics. Both video games and neural networks need to do the same thing:
+  multiply enormous matrices of numbers extremely fast.
 
-  A CPU (Central Processing Unit, your laptop's main chip) has 4-16 cores
-  and is designed for sequential, complex logic. A GPU has thousands of simpler
-  cores and is designed for parallel, repetitive math.
+  Your laptop's CPU (e.g., Intel i5, AMD Ryzen 5):
+    - 4-16 cores
+    - Each core is very powerful and fast for complex, branching logic
+    - Designed for sequential tasks: run this, then that, then check a condition
 
-  Training a neural network is essentially millions of matrix multiplications
-  (parallel math) — exactly what GPUs are designed for.
+  A T4 GPU:
+    - 2,560 CUDA cores
+    - Each core is simpler than a CPU core
+    - All 2,560 run simultaneously — massive parallelism
+    - Ideal for matrix multiplication (the core operation in neural networks)
+
+  Analogy: a CPU is like 8 expert mathematicians. A GPU is like 2,560 students
+  who each only know basic arithmetic but work simultaneously. For multiplying
+  two 2048×2048 matrices (4.2 million operations), the 2,560 students finish
+  much faster than 8 experts doing it sequentially.
 
 What is the NVIDIA T4?
-  The T4 is a professional GPU made by NVIDIA, the dominant GPU manufacturer for
-  AI workloads. Specifications:
-    - 2,560 CUDA cores (parallel processing units)
-    - 16 GB GDDR6 VRAM (video memory — where the model lives during training)
-    - 65 TFLOPS FP16 performance (65 trillion 16-bit operations per second)
-    - Released 2018, but still widely used for inference and fine-tuning
+  The T4 is a "Turing" architecture GPU released by NVIDIA in 2018.
+  Key specs:
+    - 2,560 CUDA cores (general computation)
+    - 320 Tensor Cores (specialized for matrix multiplication — the ML operation)
+    - 16 GB GDDR6 VRAM (the GPU's own dedicated memory)
+    - 65 TFLOPS FP16 performance (65 trillion 16-bit float operations per second)
+    - 8.1 TFLOPS FP32 performance
 
-  VRAM is the critical constraint. The model's weights, gradients, optimizer
-  states, and activations must all fit in 16 GB simultaneously during training.
-  The QLoRA technique was specifically chosen because it makes a 1.5B parameter
-  model fit in ~4 GB of VRAM (leaving 12 GB for everything else).
+  The Tensor Cores are what make it valuable for ML. They execute 4×4 matrix
+  multiplications in a single clock cycle, which is the exact operation that
+  dominates neural network computation.
+
+  Real-world speed for this project:
+    Training 27,000 examples for 2 epochs on T4 with Unsloth: ~2 hours
+    Same task on your laptop's CPU: estimated 40-80 hours
 
 What is VRAM vs RAM?
-  RAM (Random Access Memory): your computer's main memory where programs run.
-  Your laptop has 12 GB RAM.
-  VRAM (Video RAM): memory on the GPU card, separate from RAM. The GPU can only
-  process data that is in VRAM. Moving data from RAM to VRAM is a bottleneck.
-  Model training requires the model AND training data to be in VRAM simultaneously.
+  RAM (Random Access Memory): your computer's main memory. 12 GB on your laptop.
+    Used by: OS, browser, Python interpreter, all running programs.
+
+  VRAM (Video RAM): dedicated memory physically attached to the GPU card.
+    Used by: only the GPU. The model weights, gradients, activations must all
+    be in VRAM for the GPU to process them.
+
+  The critical rule: EVERYTHING the GPU works with must fit in VRAM simultaneously.
+  If you exceed VRAM capacity: CUDA Out of Memory error, training crashes.
+
+  During QLoRA training, VRAM is occupied by:
+    - Base model (4-bit quantized): ~750 MB
+    - LoRA adapter weights (fp16):  ~60 MB
+    - Gradients for adapter:        ~60 MB
+    - Optimizer states (AdamW):     ~120 MB
+    - Current batch activations:    ~500 MB - 2 GB (depends on sequence length)
+    - Misc overhead:                ~500 MB
+    Total: ~2-4 GB — comfortably fits in T4's 16 GB
 
 What is Unsloth?
-  Unsloth is an open-source Python library that makes LoRA fine-tuning 2-5x
-  faster and 70% more memory efficient than using HuggingFace's standard tools.
-  It achieves this by:
-    1. Writing custom CUDA kernels (low-level GPU code) optimized for LoRA ops
-    2. Computing attention more efficiently (FlashAttention-style)
-    3. Better memory management — doesn't keep unnecessary tensors in VRAM
+  Unsloth is an open-source Python library (github.com/unslothai/unsloth) that
+  makes QLoRA fine-tuning 2-5x faster and uses 70% less VRAM than standard
+  HuggingFace PEFT.
 
-  CUDA (Compute Unified Device Architecture) is NVIDIA's programming platform
-  for running code on their GPUs. Custom CUDA kernels = hand-optimized GPU code
-  that is faster than the generic PyTorch implementation.
+  How it achieves this:
+    1. Custom Triton CUDA kernels for LoRA operations
+       Normal PEFT computes LoRA using PyTorch's generic tensor operations.
+       Unsloth writes the LoRA forward/backward pass in optimized Triton code
+       that runs directly on the GPU hardware with minimal overhead.
+
+    2. "Chunked" cross-entropy loss
+       Standard loss computation loads ALL logits (vocabulary_size × seq_len)
+       into VRAM at once. For vocabulary 150,000 × sequence 2048: 300M floats = 1.2 GB
+       Unsloth computes loss in chunks, reducing peak VRAM by ~40%.
+
+    3. Smart gradient checkpointing
+       Normally, all intermediate activations are kept in VRAM for the backward pass.
+       Gradient checkpointing discards them and recomputes when needed — trades
+       compute time for VRAM savings. Unsloth's version is smarter about what
+       to keep vs recompute.
+
+    4. FastLanguageModel wrapper
+       Unsloth's FastLanguageModel.from_pretrained() does everything in one call:
+       load the model, apply 4-bit quantization, set up LoRA, optimize for training.
+
+  CUDA = Compute Unified Device Architecture: NVIDIA's platform for writing code
+  that runs on NVIDIA GPUs. Custom CUDA kernels = code written specifically for
+  GPU execution, bypassing PyTorch's general-purpose overhead.
+
+  Triton = an open-source language (from OpenAI) for writing efficient GPU kernels
+  in a Python-like syntax. Unsloth uses Triton for its custom operations.
 
 What is QLoRA?
   QLoRA = Quantized LoRA. Combines two memory-saving techniques:
-    1. LoRA (Low-Rank Adaptation) — instead of training all 1.5B weights,
-       add tiny "adapter" matrices (15M parameters) and train only those
-    2. Quantization — compress the frozen base model from 32-bit floats to
-       4-bit integers, reducing its memory footprint by 8x
+    1. LoRA: only train small adapter matrices (15M params) not all 1.5B weights
+    2. Quantize the frozen base model to 4-bit integers (8x memory reduction)
 
-  Without QLoRA: training Qwen2.5-1.5B would need ~30 GB VRAM.
-  With QLoRA: training fits in ~4-6 GB VRAM. Feasible on the free T4.
+  Without QLoRA: training Qwen2.5-1.5B needs ~30 GB VRAM (impossible on T4)
+  With QLoRA: fits in ~4 GB VRAM (easily feasible on T4's 16 GB)
 
-What is the LoRA adapter?
-  The output of training. It is NOT a complete model — it is a small set of
-  matrices (the A and B matrices from LoRA, ~85 MB total) that encode what the
-  model learned. Think of it as a "patch" or "plugin" that modifies the base
-  model's behavior when applied on top of it.
+What is the LoRA adapter (output of training)?
+  After training completes, you have a small folder (book_explainer_qwen/) with:
+    adapter_config.json         — the settings (rank=16, alpha=32, which layers)
+    adapter_model.safetensors   — the actual learned weight matrices (~82 MB)
+    tokenizer.json              — vocabulary file
+    tokenizer_config.json       — tokenizer settings including chat template
 
-  Stored as: book_explainer_qwen/ folder with:
-    adapter_config.json         — metadata (rank, alpha, which layers were adapted)
-    adapter_model.safetensors   — the actual learned weights (~82 MB)
-    tokenizer files             — vocabulary files (copied from base model)
+  This is NOT a complete model. It is a "diff" or "patch" on top of the base
+  model. Think of it like a mod file for a video game — the mod doesn't contain
+  the whole game, just the changes. You need both the base game (Qwen2.5-1.5B)
+  and the mod (adapter) to get the final behavior.
 
 What is safetensors format?
-  A safe, fast file format for storing neural network weights (tensors).
-  Created by HuggingFace as a safer alternative to PyTorch's .pt/.pkl format.
-  ".pt" files execute Python code on load (security risk!). ".safetensors" files
-  are pure data — cannot execute malicious code.
+  A safe, efficient binary format for neural network weights.
+  Created by HuggingFace as a replacement for PyTorch's .pkl/.pt format.
+  The difference: .pt files use Python's pickle serialization, which can execute
+  arbitrary Python code when loaded — a major security risk if you download
+  untrusted models. .safetensors files are pure data with no executable code.
+
+════════════════════════════════════════════════════════════════════════════════
+THE COMPLETE KAGGLE TRAINING WALKTHROUGH — STEP BY STEP
+════════════════════════════════════════════════════════════════════════════════
+
+This section walks through every single action taken on Kaggle to train the
+model, from creating an account to downloading the final adapter.
+
+────────────────────────────────────────────────────────────────────────────────
+KAGGLE SETUP (one-time)
+────────────────────────────────────────────────────────────────────────────────
+
+1. Create account at kaggle.com (use Google sign-in)
+
+2. Verify your phone number
+   Kaggle requires phone verification before giving GPU access.
+   Profile → Settings → Phone → verify with SMS code.
+   Without this, the GPU accelerator option won't appear.
+
+3. Understand the free GPU quota
+   - 30 GPU hours per week (resets every Sunday)
+   - T4 GPU (16 GB VRAM) or P100 GPU (16 GB VRAM)
+   - Sessions last up to 12 hours
+   - You can run one GPU session at a time
+   - No credit card required for the free tier
+
+────────────────────────────────────────────────────────────────────────────────
+UPLOADING THE TRAINING DATA TO KAGGLE
+────────────────────────────────────────────────────────────────────────────────
+
+The training data file (training_data_final.jsonl, 81 MB) needs to be accessible
+inside the Kaggle notebook. Two ways to do this:
+
+METHOD A — Upload as a Kaggle Dataset (recommended):
+  1. Go to kaggle.com → Datasets → New Dataset
+  2. Name it: "deepread-training-data"
+  3. Upload training_data_final.jsonl
+  4. Set visibility to Private
+  5. Click Create
+
+  Inside the notebook, the file appears at:
+    /kaggle/input/deepread-training-data/training_data_final.jsonl
+
+  Advantage: the file persists between sessions — you don't re-upload each time.
+  The dataset stays in your Kaggle account indefinitely.
+
+METHOD B — Upload during session (simpler but slower):
+  In the notebook sidebar: Data → Add Data → Upload
+  File available at /kaggle/working/training_data_final.jsonl
+  Downside: you must re-upload every new session.
+
+────────────────────────────────────────────────────────────────────────────────
+CREATING THE NOTEBOOK AND ENABLING THE GPU
+────────────────────────────────────────────────────────────────────────────────
+
+1. Go to kaggle.com → Code → New Notebook
+
+2. The notebook opens with a default "hello world" cell. Delete it.
+
+3. Enable the GPU accelerator:
+   Right sidebar → Settings → Accelerator → GPU T4 x2 or GPU P100
+   SELECT: GPU T4 x1 (one T4, 16 GB VRAM — enough for QLoRA)
+
+   IMPORTANT: If you select "GPU T4 x2" (two GPUs), you may hit the
+   DataParallel error — PyTorch tries to split computation across both GPUs
+   but QLoRA doesn't support multi-GPU out of the box. Always use x1.
+
+4. The session starts. Look at the top right — you should see:
+   "GPU  15.0 GB / 15.8 GB" — this confirms the GPU is active.
+   Green dot = GPU session running (consuming your 30 hours/week quota).
+
+5. Force single GPU (prevents DataParallel errors):
+   In the very first cell, before any imports:
+
+   import os
+   os.environ["CUDA_VISIBLE_DEVICES"] = "0"
+
+   This tells the entire Python session to only see GPU #0, even if Kaggle
+   initializes two GPU contexts. Run this cell FIRST before everything else.
+
+────────────────────────────────────────────────────────────────────────────────
+CELL 1 — INSTALL LIBRARIES
+────────────────────────────────────────────────────────────────────────────────
+
+  import os
+  os.environ["CUDA_VISIBLE_DEVICES"] = "0"
+
+  !pip install unsloth
+  !pip install transformers datasets trl peft accelerate
+
+What each library does:
+  unsloth:        faster QLoRA training (the main training framework used)
+  transformers:   HuggingFace's core library — loads models, tokenizers, configs
+  datasets:       HuggingFace's data loading library — converts JSONL to Dataset
+  trl:            "Transformer Reinforcement Learning" — provides SFTTrainer
+  peft:           "Parameter Efficient Fine-Tuning" — provides LoRA infrastructure
+  accelerate:     HuggingFace's multi-GPU/mixed-precision training utilities
+
+Why NOT install bitsandbytes?
+  bitsandbytes is the standard 4-bit quantization library, but it has CUDA version
+  compatibility issues on Kaggle. It often fails with:
+    "RuntimeError: bitsandbytes library not found or CUDA version mismatch"
+  Unsloth bundles its own 4-bit quantization that works reliably on Kaggle.
+  So you skip bitsandbytes entirely and let Unsloth handle quantization.
+
+Expected output from this cell:
+  Lots of "Successfully installed..." messages.
+  Takes 2-4 minutes (Kaggle installs from pip over the internet).
+  No errors = success. If you see red error text, read it carefully — usually
+  a version conflict that resolves itself on the next cell.
+
+────────────────────────────────────────────────────────────────────────────────
+CELL 2 — VERIFY GPU IS AVAILABLE
+────────────────────────────────────────────────────────────────────────────────
+
+  import torch
+  print("CUDA available:", torch.cuda.is_available())
+  print("GPU name:", torch.cuda.get_device_name(0))
+  print("VRAM total:", round(torch.cuda.get_device_properties(0).total_memory / 1e9, 1), "GB")
+  print("BF16 supported:", torch.cuda.is_bf16_supported())
+
+Expected output:
+  CUDA available: True
+  GPU name: Tesla T4
+  VRAM total: 15.8 GB
+  BF16 supported: False
+
+If CUDA available is False: the GPU accelerator is not enabled.
+  → Go to Settings → Accelerator → select GPU T4 x1 → save → restart session
+
+If BF16 supported is False: this is expected for T4. The training script uses
+  fp16 instead of bf16. This is already handled in the TrainingArguments:
+    fp16 = not torch.cuda.is_bf16_supported()  # True on T4
+    bf16 = torch.cuda.is_bf16_supported()      # False on T4
+
+────────────────────────────────────────────────────────────────────────────────
+CELL 3 — LOAD TRAINING DATA
+────────────────────────────────────────────────────────────────────────────────
+
+  import json
+
+  DATA_PATH = '/kaggle/input/deepread-training-data/training_data_final.jsonl'
+  # OR if uploaded directly: DATA_PATH = '/kaggle/working/training_data_final.jsonl'
+
+  examples = []
+  with open(DATA_PATH, 'r', encoding='utf-8') as f:
+      for line in f:
+          try:
+              examples.append(json.loads(line))
+          except json.JSONDecodeError:
+              continue
+
+  print(f"Loaded {len(examples)} training examples")
+  print()
+  print("Sample input :", examples[0]['input'][:150])
+  print("Sample output:", examples[0]['output'][:150])
+
+Expected output:
+  Loaded 30361 training examples
+  Sample input : Winston Smith walked to the telescreen...
+  Sample output: SIMPLE: Winston, the main character, walks toward a government...
+
+What is happening here:
+  - Open the JSONL file line by line
+  - json.loads() converts each line from a JSON string into a Python dictionary
+  - The try/except skips any corrupted lines (defensive programming)
+  - Each dictionary has keys: "instruction", "input", "output", "book"
+
+If you get FileNotFoundError:
+  The file path is wrong. Check: ls /kaggle/input/ to see what's available.
+
+────────────────────────────────────────────────────────────────────────────────
+CELL 4 — FORMAT DATA FOR TRAINING
+────────────────────────────────────────────────────────────────────────────────
+
+  def format_example(ex):
+      system = ("You are an expert at explaining complex and dense books deeply "
+                "and simply. Given a passage, explain it with: a simple explanation, "
+                "deep analysis, real-world example, and its context in the book.")
+      user = f"Book: {ex.get('book', 'Unknown')}\n\nExplain this passage:\n{ex['input']}"
+      asst = ex['output']
+
+      # ChatML format — must match Modelfile template and inference scripts
+      return {
+          "text": (f"<|im_start|>system\n{system}<|im_end|>\n"
+                   f"<|im_start|>user\n{user}<|im_end|>\n"
+                   f"<|im_start|>assistant\n{asst}<|im_end|>")
+      }
+
+  formatted = [format_example(ex) for ex in examples]
+
+  from datasets import Dataset
+  dataset = Dataset.from_list(formatted)
+
+  # 90% train, 10% validation
+  split = dataset.train_test_split(test_size=0.1, seed=42)
+  train_data = split['train']
+  val_data   = split['test']
+
+  print(f"Train : {len(train_data)} examples")
+  print(f"Val   : {len(val_data)} examples")
+  print()
+  print("Formatted sample (first 400 chars):")
+  print(formatted[0]['text'][:400])
+
+Expected output:
+  Train : 27324 examples
+  Val   : 3037 examples
+
+  Formatted sample:
+  <|im_start|>system
+  You are an expert at explaining complex and dense books...<|im_end|>
+  <|im_start|>user
+  Book: 1984
+
+  Explain this passage:
+  Winston Smith walked...<|im_end|>
+  <|im_start|>assistant
+  SIMPLE: Winston, the protagonist...
+
+What is happening here:
+  - format_example() wraps each training example in the ChatML conversation format
+  - ChatML is Qwen2.5's native format (<|im_start|>/<|im_end|> special tokens)
+  - The "text" key is what SFTTrainer looks for (set via dataset_text_field="text")
+  - Dataset.from_list() converts Python list → HuggingFace Dataset object
+    (a special data structure that supports batching, shuffling, streaming)
+  - train_test_split(test_size=0.1, seed=42):
+      test_size=0.1 = 10% goes to validation set
+      seed=42 = fixed random seed so the split is reproducible
+
+CRITICAL: The ChatML format here MUST match:
+  - The Modelfile TEMPLATE in your local project
+  - The prompt format in test_model.py and evaluate_model.py
+  If they don't match, the model produces garbage at inference time.
+
+────────────────────────────────────────────────────────────────────────────────
+CELL 5 — LOAD THE BASE MODEL (Qwen2.5-1.5B)
+────────────────────────────────────────────────────────────────────────────────
+
+  from unsloth import FastLanguageModel
+  import torch
+
+  MAX_SEQ_LENGTH = 2048
+
+  model, tokenizer = FastLanguageModel.from_pretrained(
+      model_name     = "unsloth/Qwen2.5-1.5B-Instruct-bnb-4bit",
+      max_seq_length = MAX_SEQ_LENGTH,
+      dtype          = None,       # auto-detect: fp16 on T4, bf16 on newer GPUs
+      load_in_4bit   = True,       # 4-bit quantization (QLoRA)
+  )
+
+  print("Model loaded.")
+  print(f"Model parameters: {sum(p.numel() for p in model.parameters()):,}")
+
+Expected output:
+  Downloading model... (takes 3-7 minutes — ~800 MB download)
+  Model loaded.
+  Model parameters: 1,543,714,816
+
+What is happening here:
+  FastLanguageModel.from_pretrained() does several things at once:
+    1. Downloads the model from HuggingFace Hub to Kaggle's disk (~800 MB)
+       The "bnb-4bit" variant is pre-quantized to 4-bit by Unsloth
+    2. Loads it into VRAM in 4-bit NF4 format (~750 MB VRAM used)
+    3. Sets up the tokenizer (vocabulary, chat template, special tokens)
+    4. Applies Unsloth's optimizations internally
+
+  max_seq_length = 2048:
+    The maximum number of tokens in a single training example.
+    Anything longer gets truncated. Our examples average ~600 tokens.
+    2048 provides plenty of headroom.
+
+  dtype = None:
+    Let Unsloth automatically choose:
+      fp16 (16-bit float) on T4 (doesn't support bf16)
+      bf16 (brain float 16) on A100/H100 (wider dynamic range)
+
+  HuggingFace Hub: a public repository (like GitHub for models) where thousands
+  of pre-trained models are hosted for free download. hub.huggingface.co
+
+  The model is now in VRAM in 4-bit. Check VRAM usage:
+    !nvidia-smi
+    → Should show ~1-2 GB used out of 15.8 GB
+
+────────────────────────────────────────────────────────────────────────────────
+CELL 6 — APPLY LoRA ADAPTERS
+────────────────────────────────────────────────────────────────────────────────
+
+  model = FastLanguageModel.get_peft_model(
+      model,
+      r              = 16,
+      target_modules = ["q_proj", "k_proj", "v_proj", "o_proj",
+                         "gate_proj", "up_proj", "down_proj"],
+      lora_alpha     = 32,
+      lora_dropout   = 0.05,
+      bias           = "none",
+      use_gradient_checkpointing = "unsloth",
+      random_state   = 42,
+  )
+
+  trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+  total     = sum(p.numel() for p in model.parameters())
+  print(f"Trainable parameters: {trainable:,}")
+  print(f"Total parameters:     {total:,}")
+  print(f"Trainable %:          {100 * trainable / total:.2f}%")
+
+Expected output:
+  Trainable parameters: 15,728,640
+  Total parameters:     1,559,443,456
+  Trainable %:          1.01%
+
+What is happening here:
+  get_peft_model() modifies the loaded model by:
+    1. Freezing ALL original weights (requires_grad = False for 1.54B params)
+    2. Adding LoRA A and B matrices to 7 types of layers
+    3. Only the LoRA matrices (15.7M params) have requires_grad = True
+
+  r = 16 (rank):
+    Each LoRA pair is (d × 16) + (16 × k) instead of (d × k).
+    Rank 16 means 16 "directions of change" in each weight space.
+
+  target_modules = the 7 layer types that receive LoRA:
+    q_proj, k_proj, v_proj, o_proj: the 4 attention projection matrices
+      q = query ("what am I looking for?")
+      k = key   ("what do I represent?")
+      v = value ("what information do I carry?")
+      o = output projection (combines attention heads)
+    gate_proj, up_proj, down_proj: the 3 feed-forward network matrices
+      (the "MLP" part of each transformer layer — processes each token independently)
+
+  lora_alpha = 32:
+    The effective weight update = (alpha / r) × (A × B) = 2 × (A × B)
+    This 2× scaling boosts the effective learning rate of the adapter.
+    Standard practice: set alpha = 2 × r.
+
+  lora_dropout = 0.05:
+    During each training step, randomly set 5% of LoRA activations to zero.
+    This is regularization — it prevents the adapter from over-relying on any
+    single neuron and forces it to learn more robust representations.
+
+  use_gradient_checkpointing = "unsloth":
+    Unsloth's smart gradient checkpointing that saves ~30% VRAM vs standard.
+
+  random_state = 42:
+    The random seed for initializing LoRA weights. Using a fixed seed means
+    training is reproducible — if you restart and use seed=42 again, you get
+    the exact same initialization and (ideally) the same trained result.
+
+  The "1.01%" trainable is key: you are training ~1% of the model's parameters.
+  This is why QLoRA fits in 4 GB VRAM — gradients and optimizer states only
+  exist for 15M parameters, not 1.5B.
+
+────────────────────────────────────────────────────────────────────────────────
+CELL 7 — CONFIGURE AND START TRAINING
+────────────────────────────────────────────────────────────────────────────────
+
+  from trl import SFTTrainer
+  from transformers import TrainingArguments
+
+  trainer = SFTTrainer(
+      model              = model,
+      tokenizer          = tokenizer,
+      train_dataset      = train_data,
+      eval_dataset       = val_data,
+      dataset_text_field = "text",
+      max_seq_length     = MAX_SEQ_LENGTH,
+      args = TrainingArguments(
+          output_dir                  = "/kaggle/working/checkpoints",
+          num_train_epochs            = 2,
+          per_device_train_batch_size = 4,
+          gradient_accumulation_steps = 4,
+          learning_rate               = 2e-4,
+          warmup_steps                = 100,
+          lr_scheduler_type           = "cosine",
+          fp16                        = not torch.cuda.is_bf16_supported(),
+          bf16                        = torch.cuda.is_bf16_supported(),
+          logging_steps               = 50,
+          eval_strategy               = "steps",
+          eval_steps                  = 200,
+          save_steps                  = 500,
+          save_total_limit            = 2,
+          report_to                   = "none",
+      ),
+  )
+
+  print(f"Total training steps: ~{len(train_data) // (4 * 4) * 2}")
+  print("Starting training...")
+
+  trainer_stats = trainer.train()
+  print("Training complete!")
+  print(f"Training loss: {trainer_stats.training_loss:.4f}")
+
+Expected output at start:
+  Total training steps: ~3413
+  Starting training...
+  {'loss': 2.1234, 'learning_rate': 0.0000, 'epoch': 0.01}  ← step 1 (warmup)
+  {'loss': 1.8923, 'learning_rate': 0.00004, 'epoch': 0.05} ← step 50
+  {'loss': 1.4521, 'learning_rate': 0.00020, 'epoch': 0.10} ← step 100 (warmup done)
+  {'loss': 1.2109, 'learning_rate': 0.00018, 'epoch': 0.20} ← LR starting to decrease
+  ...
+
+What each log line means:
+  'loss': current training loss value
+    - Starts around 2.0-2.5 (model doesn't know the format yet)
+    - Should decrease steadily toward 1.0-0.8
+    - If loss INCREASES after step 100, learning rate may be too high
+    - If loss barely decreases, learning rate may be too low
+
+  'learning_rate': current LR value
+    - Steps 0-100: increases from 0 → 2e-4 (warmup)
+    - Steps 100+: decreases following cosine curve from 2e-4 → ~0
+
+  'epoch': fraction of one pass through the training data
+    - 0.0 to 1.0 = first epoch
+    - 1.0 to 2.0 = second epoch
+    - Training ends at 2.0
+
+Every 200 steps, validation loss is printed:
+  {'eval_loss': 1.1523, 'eval_runtime': 45.2, 'epoch': 0.35}
+  Watch this number. It should decrease in parallel with training loss.
+  If eval_loss starts rising while train loss falls: overfitting (stop training).
+
+Every 500 steps, a checkpoint is saved to /kaggle/working/checkpoints/
+  This is your safety net. If the session crashes at step 3000 of 3400, you
+  can resume from the last checkpoint.
+
+TRAINING TIME:
+  With Unsloth on T4: approximately 2 hours for 3,413 steps × 2 epochs.
+  You can watch it live or come back — Kaggle keeps running even if you close the browser.
+  The session will stop automatically after 12 hours or when training completes.
+
+HOW TO MONITOR DURING TRAINING:
+  Watch the loss: it should generally trend downward.
+  Run in a separate cell while training:
+    !nvidia-smi
+    → Shows GPU utilization (should be 90-100%), VRAM usage, temperature
+
+Final expected output:
+  Training complete!
+  Training loss: 0.8934
+
+A final training loss around 0.85-1.0 for this task is healthy.
+
+────────────────────────────────────────────────────────────────────────────────
+CELL 8 — TEST THE MODEL IMMEDIATELY AFTER TRAINING
+────────────────────────────────────────────────────────────────────────────────
+
+Test before saving so you know the training actually worked.
+
+  FastLanguageModel.for_inference(model)
+
+  test_passage = """
+  Winston Smith walked to the telescreen. He knew he was being watched
+  at all times. The Party had eyes everywhere and the thought police
+  would arrest anyone who showed disloyalty. He kept his face neutral,
+  his thoughts carefully blank.
+  """
+
+  system = ("You are an expert at explaining complex and dense books deeply "
+            "and simply. Given a passage, explain it with: a simple explanation, "
+            "deep analysis, real-world example, and its context in the book.")
+
+  prompt = (f"<|im_start|>system\n{system}<|im_end|>\n"
+            f"<|im_start|>user\n"
+            f"Book: 1984\n\nExplain this passage:\n{test_passage}"
+            f"<|im_end|>\n<|im_start|>assistant\n")
+
+  inputs = tokenizer(prompt, return_tensors="pt").to("cuda")
+
+  outputs = model.generate(
+      **inputs,
+      max_new_tokens = 500,
+      temperature    = 0.7,
+      top_p          = 0.9,
+      do_sample      = True,
+  )
+
+  response = tokenizer.decode(outputs[0][inputs['input_ids'].shape[1]:],
+                               skip_special_tokens=True)
+  print(response)
+
+Expected output (good training):
+  SIMPLE: Winston, the main character, goes to the government's surveillance screen.
+  He understands that the authoritarian Party monitors every citizen constantly...
+
+  DEEP: Orwell is depicting the psychological impact of total surveillance...
+
+  EXAMPLE: This is like if your employer could watch your home security camera...
+
+  CONTEXT: This passage establishes the atmosphere of constant paranoia that...
+
+If output looks like the format with all 4 sections → training succeeded.
+
+If output is garbled or doesn't follow the format:
+  - Check that the prompt template here EXACTLY matches the format_example() in Cell 4
+  - Every <|im_start|> and <|im_end|> must be identical
+  - Check the training loss — if it never went below 1.5, training may not have converged
+
+What is FastLanguageModel.for_inference()?
+  Switches the model from training mode to inference mode.
+  In training mode: dropout is active, gradients are computed.
+  In inference mode: dropout is disabled (deterministic), no gradient tracking.
+  Unsloth's for_inference() also applies additional speed optimizations.
+
+What is .to("cuda")?
+  Moves the input tensors from CPU RAM to GPU VRAM.
+  tokenizer() returns tensors on CPU by default.
+  The model lives on GPU (VRAM). Both must be on the same device for computation.
+  .to("cuda") = "move to the first available CUDA GPU"
+
+What is outputs[0][inputs['input_ids'].shape[1]:]?
+  outputs[0]: the first (and only) generated sequence
+  [inputs['input_ids'].shape[1]:]: slice from where the prompt ends
+  This strips the input prompt from the output, giving only the new generated text.
+
+────────────────────────────────────────────────────────────────────────────────
+CELL 9 — SAVE THE MODEL TO KAGGLE WORKING DIRECTORY
+────────────────────────────────────────────────────────────────────────────────
+
+  SAVE_PATH = "/kaggle/working/book_explainer_qwen"
+
+  model.save_pretrained(SAVE_PATH)
+  tokenizer.save_pretrained(SAVE_PATH)
+
+  print(f"Model saved to: {SAVE_PATH}")
+  print("Files saved:")
+  import os
+  for f in os.listdir(SAVE_PATH):
+      size = os.path.getsize(f"{SAVE_PATH}/{f}") / 1e6
+      print(f"  {f}: {size:.1f} MB")
+
+Expected output:
+  Model saved to: /kaggle/working/book_explainer_qwen
+  Files saved:
+    adapter_config.json: 0.0 MB
+    adapter_model.safetensors: 82.3 MB
+    tokenizer.json: 2.4 MB
+    tokenizer_config.json: 0.0 MB
+    special_tokens_map.json: 0.0 MB
+    vocab.json: 2.6 MB
+    merges.txt: 1.7 MB
+
+What is saved:
+  Only the LoRA adapter is saved here (adapter_model.safetensors = 82 MB).
+  NOT the full 3 GB base model — that's downloaded fresh from HuggingFace
+  when needed (it never changes, only the adapter is unique to your training).
+
+/kaggle/working/:
+  Kaggle's writable directory. Files saved here persist after the session ends
+  and can be downloaded. Files anywhere else (/tmp/, etc.) are lost.
+
+────────────────────────────────────────────────────────────────────────────────
+CELL 10 — OPTIONAL: CONVERT DIRECTLY TO GGUF ON KAGGLE
+────────────────────────────────────────────────────────────────────────────────
+
+Unsloth provides a shortcut to convert directly to GGUF without needing llama.cpp:
+
+  # Merge LoRA into base model AND convert to GGUF in one step
+  model.save_pretrained_gguf(
+      "/kaggle/working/book_explainer_gguf",
+      tokenizer,
+      quantization_method = "q4_k_m"
+  )
+
+  print("GGUF model saved!")
+
+This saves the fully merged and quantized .gguf file directly.
+The output file is ~1.6 GB and can be used with Ollama immediately.
+
+Downside: takes 10-15 extra minutes and requires more VRAM during conversion.
+Alternative: save just the adapter (Cell 9), download it, and run
+merge_model.py + llama.cpp conversion on your local machine.
+
+────────────────────────────────────────────────────────────────────────────────
+DOWNLOADING THE TRAINED MODEL FROM KAGGLE
+────────────────────────────────────────────────────────────────────────────────
+
+After the notebook finishes:
+
+METHOD A — Download from the Output panel:
+  1. In the Kaggle notebook: right panel → Output
+  2. You'll see the /kaggle/working/ directory contents
+  3. Click on book_explainer_qwen/ folder
+  4. Click the download icon
+  5. Downloads as a .zip file (~89 MB)
+  6. Extract to your project folder
+
+METHOD B — Download using Kaggle API (command line):
+  1. Install: pip install kaggle
+  2. Get your API token from kaggle.com → Settings → API → Create New Token
+     Downloads kaggle.json — save to ~/.kaggle/kaggle.json
+  3. Download output:
+     kaggle kernels output YOUR_USERNAME/your-notebook-name -p ./downloads
+
+METHOD C — Save to Google Drive from within the notebook:
+  from google.colab import drive  # this also works on Kaggle
+  drive.mount('/content/drive')
+  import shutil
+  shutil.copytree("/kaggle/working/book_explainer_qwen",
+                  "/content/drive/MyDrive/book_explainer_qwen")
+
+────────────────────────────────────────────────────────────────────────────────
+WHAT TO DO IF TRAINING CRASHES MID-WAY
+────────────────────────────────────────────────────────────────────────────────
+
+Kaggle sessions can disconnect or crash. Here is what to do:
+
+SCENARIO 1: Session disconnected but training was in progress
+  The notebook keeps running on Kaggle's server even when you close the browser.
+  Reconnect by going to kaggle.com → Code → Your Notebooks → click the notebook.
+  If the session is still running: training continues in the background.
+  If the session ended: check /kaggle/working/checkpoints/ for saved checkpoints.
+
+SCENARIO 2: OOM (Out of Memory) crash
+  Error: "torch.cuda.OutOfMemoryError: CUDA out of memory"
+  Fix options:
+    a. Reduce per_device_train_batch_size from 4 to 2
+    b. Reduce max_seq_length from 2048 to 1024
+    c. Reduce gradient_accumulation_steps from 4 to 2
+  Then restart session (restart clears VRAM) and rerun from Cell 5.
+
+SCENARIO 3: Resume from checkpoint
+  If a checkpoint was saved (every 500 steps), resume:
+    trainer = SFTTrainer(
+        ...same config...
+    )
+    trainer.train(resume_from_checkpoint="/kaggle/working/checkpoints/checkpoint-2000")
+
+SCENARIO 4: Library import errors
+  Restart the notebook kernel (Runtime → Restart kernel) and rerun from Cell 1.
+  Library installation sometimes leaves the Python environment in an inconsistent
+  state. A fresh kernel fixes most import errors.
+
+────────────────────────────────────────────────────────────────────────────────
+UNDERSTANDING THE TRAINING LOGS — WHAT TO LOOK FOR
+────────────────────────────────────────────────────────────────────────────────
+
+Healthy training looks like this:
+
+  Step  50  | loss: 2.1 | lr: 0.00004 | epoch: 0.01   ← warmup, loss starting high
+  Step 100  | loss: 1.7 | lr: 0.00020 | epoch: 0.03   ← warmup done, full LR
+  Step 200  | loss: 1.4 | lr: 0.00019 | epoch: 0.06   ← loss decreasing well
+  Step 500  | loss: 1.1 | lr: 0.00016 | epoch: 0.15   ← learning the format
+  Step 1000 | loss: 0.98| lr: 0.00012 | epoch: 0.29   ← solid progress
+  Step 1500 | loss: 0.93| lr: 0.00008 | epoch: 0.44   ← slowing down (expected)
+  Step 2000 | loss: 0.91| lr: 0.00005 | epoch: 0.58   ← fine-tuning
+  Step 3000 | loss: 0.89| lr: 0.00001 | epoch: 0.88   ← epoch 1 nearly done
+  Step 3413 | loss: 0.88| lr: 0.00000 | epoch: 1.0    ← epoch 1 complete
+  Step 3500 | loss: 0.88| lr: 0.00020 | epoch: 1.03   ← epoch 2 starts, LR resets
+  ...
+  Step 6826 | loss: 0.83| lr: 0.00000 | epoch: 2.0    ← training complete
+
+Key patterns:
+  - Loss should generally trend DOWN over time
+  - Large drops early (learning format), smaller drops later (fine-tuning)
+  - LR resets at epoch 2 (cosine scheduler starts fresh for epoch 2)
+  - Final loss 0.8-1.0 is a good result for this type of task
+
+Warning signs:
+  - Loss goes UP after step 100 → learning rate too high (reduce to 1e-4)
+  - Loss barely moves at all → learning rate too low, or data issue
+  - Loss oscillates wildly → batch size too small or LR too high
+  - "nan" in loss → numerical instability (try bf16 if supported, or lower LR)
+
+────────────────────────────────────────────────────────────────────────────────
+FULL KAGGLE TRAINING CHECKLIST
+────────────────────────────────────────────────────────────────────────────────
+
+  BEFORE STARTING:
+  □ kaggle.com account created and phone verified
+  □ training_data_final.jsonl uploaded as Kaggle Dataset
+  □ New notebook created
+  □ GPU T4 x1 accelerator selected (NOT x2)
+  □ Session started (green GPU indicator visible)
+
+  CELL EXECUTION ORDER:
+  □ Cell 1: os.environ + install libraries  (3-4 min)
+  □ Cell 2: verify GPU  (5 sec)
+  □ Cell 3: load training data  (10 sec)
+  □ Cell 4: format data and split  (30 sec)
+  □ Cell 5: load base model  (5-8 min — downloads from HuggingFace)
+  □ Cell 6: apply LoRA adapters  (5 sec)
+  □ Cell 7: start training  (~ 2 hours)
+  □ Cell 8: test the model  (30-60 sec)
+  □ Cell 9: save adapter  (30 sec)
+  □ Cell 10: (optional) convert to GGUF  (10-15 min)
+
+  AFTER TRAINING:
+  □ Download book_explainer_qwen/ folder from Output panel
+  □ Place it in project root folder
+  □ Run merge_model.py to merge adapter into base model
+  □ Convert merged model to GGUF using llama.cpp
+  □ Create Ollama model with Modelfile
+  □ Test with: ollama run book-explainer "Explain: [passage]"
 
 ────────────────────────────────────────────────────────────────────────────────
 STEP 6:  merge_model.py  →  book_explainer_merged/ (full model, ~3 GB)
