@@ -3506,6 +3506,438 @@ TROUBLESHOOTING:
   "Could not extract text"    → PDF is scanned image-only, no text layer
 
 ================================================================================
+PART 10 — LOCAL ARCHITECTURE: DOES YOUR COMPUTER ACT AS A SERVER?
+================================================================================
+
+SHORT ANSWER: Yes — but only to itself. Nothing goes to the internet.
+
+Every time you run the DeepRead app, your computer runs three local "servers"
+that talk to each other. All communication stays on your own machine.
+
+  Browser (you, the user)
+       ↓  localhost:5173
+  Vite server  (serves the React app)
+       ↓  localhost:5000
+  Flask server  (handles PDF upload, calls Ollama)
+       ↓  localhost:11434
+  Ollama server  (runs the AI model, generates analysis)
+
+Every address here is "localhost" — which means "this same computer."
+Specifically, localhost = IP address 127.0.0.1, which is a loopback address:
+data sent to it never leaves your machine's network stack, it just loops back
+to a listener on the same machine.
+
+────────────────────────────────────────────────────────────────────────────────
+WHAT "SERVER" ACTUALLY MEANS IN THIS CONTEXT
+────────────────────────────────────────────────────────────────────────────────
+
+A "server" is just a program that listens for requests and responds to them.
+It doesn't have to be a physical server machine — any program that opens a
+port and waits for connections is acting as a server.
+
+  Ollama (port 11434):
+    A background service that loads the 1.6 GB model into RAM when it starts
+    and waits for requests. When Flask sends a passage to analyse, Ollama
+    processes it and responds. This is literally what a web server does,
+    just locally.
+
+  Flask (port 5000):
+    A Python program that opens port 5000 and waits for HTTP requests.
+    When your browser sends a PDF, Flask receives it, extracts text, calls
+    Ollama, collects results, and sends them back.
+
+  Vite (port 5173):
+    A JavaScript development server that serves the React app's HTML/CSS/JS
+    files to your browser. When you open http://localhost:5173, Vite sends
+    your browser the React application.
+
+────────────────────────────────────────────────────────────────────────────────
+IS THE INTERNET INVOLVED AT ALL?
+────────────────────────────────────────────────────────────────────────────────
+
+AFTER SETUP: No. Zero internet required.
+
+  - The model (book_explainer.gguf) is already on your hard drive
+  - Ollama runs entirely on your CPU/RAM
+  - Flask and React run locally
+  - Your PDF never leaves your computer
+  - No data is sent to Anthropic, OpenAI, or anyone else
+
+DURING SETUP (one-time):
+  - Download Ollama installer: internet needed
+  - npm install: downloads React packages from npm registry
+  - pip install: downloads Flask/pdfplumber from PyPI
+  - ollama create: reads the GGUF file from your disk (no download needed if
+    book_explainer.gguf is already there)
+
+────────────────────────────────────────────────────────────────────────────────
+WHAT MUST BE RUNNING EVERY TIME YOU USE THE APP
+────────────────────────────────────────────────────────────────────────────────
+
+All three of these must be active simultaneously:
+
+  Terminal 1: ollama serve
+    - Loads the 1.6 GB model into RAM (~3-4 GB RAM used)
+    - Takes 3-10 seconds to start
+    - Good news: Ollama installs itself as a Windows startup app by default,
+      so it starts automatically when you boot your computer
+
+  Terminal 2: python app.py  (from backend/ folder)
+    - Starts Flask on port 5000
+    - Instant — takes under 1 second
+
+  Terminal 3: npm run dev  (from frontend/ folder)
+    - Starts Vite on port 5173
+    - Takes 2-3 seconds
+
+IF ANY OF THEM ARE NOT RUNNING:
+  Ollama closed  →  "Ollama is not running" error in the app
+  Flask closed   →  "Cannot connect to backend" error in the app
+  Vite closed    →  The URL http://localhost:5173 shows nothing in the browser
+
+────────────────────────────────────────────────────────────────────────────────
+COMPARISON: LOCAL (CURRENT) VS CLOUD (FUTURE)
+────────────────────────────────────────────────────────────────────────────────
+
+  Aspect               Local (current)           Cloud (future)
+  ─────────────────────────────────────────────────────────────────────────────
+  Where model runs     Your CPU/RAM              Remote GPU server
+  Internet needed?     No (after setup)          Yes (always)
+  Privacy              100% private              Data sent to cloud
+  Cost per use         Free                      ~$1-5 per book
+  Speed                ~4 min/passage            ~1-5 sec/passage
+  Who can use it       Only you on your machine  Anyone with the URL
+  Uptime               Only when you run it      24/7
+  Failure point        Your computer crashes      Cloud provider outage
+
+
+================================================================================
+PART 11 — SCALING DEEPREAD: APP FOR THE MASSES + 1000 PAGES IN 5 MINUTES
+================================================================================
+
+────────────────────────────────────────────────────────────────────────────────
+THE MATH: WHY IT IS CURRENTLY IMPOSSIBLE TO ANALYSE 1000 PAGES FAST
+────────────────────────────────────────────────────────────────────────────────
+
+A 1000-page book in numbers:
+  1000 pages × 250 words/page = 250,000 words
+  250,000 words ÷ 200 words/chunk = 1,250 passages
+
+Current performance on your CPU:
+  ~4 minutes per passage (sequential, one at a time)
+  1,250 × 4 = 5,000 minutes = 83 hours
+
+Target: 5 minutes
+  That requires: 1,250 passages ÷ 5 minutes = 250 passages/minute
+  Current rate: 0.25 passages/minute
+  Required speedup: 1,000×
+
+You need to solve two things simultaneously:
+  1. PARALLELISM — process many passages at the same time instead of one by one
+  2. FASTER INFERENCE — get each passage processed in seconds, not minutes
+
+────────────────────────────────────────────────────────────────────────────────
+SOLUTION 1 (EASIEST AND FASTEST TO IMPLEMENT): SWAP OLLAMA FOR CLOUD API
+────────────────────────────────────────────────────────────────────────────────
+
+Replace your local Ollama call with a call to Claude Haiku or GPT-4o-mini API,
+and fire ALL 1,250 passages simultaneously using asyncio.
+
+Why this works:
+  - Claude's servers have hundreds of A100 GPUs — each passage takes ~1 second
+  - asyncio.gather() in Python fires all 1,250 API calls at the same time
+  - All 1,250 responses arrive roughly 1-2 seconds later
+  - Total time: ~2-3 minutes for 1,250 passages
+
+The math:
+  1,250 passages ÷ 100 parallel requests (rate limit) × 1 sec/request = ~13 seconds
+  Add overhead (PDF extraction, chunking, response assembly) = ~2-3 minutes total
+
+This is EXACTLY what main.py already does for training data generation —
+you already built this! The training pipeline sends 5 parallel Claude calls
+at a time and processes 40 books. Scaling the app is the same pattern.
+
+CODE CHANGE IN BACKEND (Flask → FastAPI + async):
+
+  # Current (slow, sequential, local):
+  def analyse_chunk(passage, book_name):
+      response = requests.post("http://localhost:11434/api/generate", ...)
+      return response.json().get("response", "")
+
+  results = []
+  for chunk in chunks:
+      results.append(analyse_chunk(chunk, book_name))   # one at a time, SLOW
+
+
+  # New (fast, parallel, cloud API):
+  import anthropic
+  import asyncio
+
+  async def analyse_chunk_async(client, passage, book_name):
+      response = await client.messages.create(
+          model="claude-haiku-4-5-20251001",
+          max_tokens=400,
+          messages=[{"role": "user", "content": build_prompt(passage, book_name)}]
+      )
+      return response.content[0].text
+
+  async def analyse_all(chunks, book_name):
+      client = anthropic.AsyncAnthropic()
+      tasks = [analyse_chunk_async(client, chunk, book_name) for chunk in chunks]
+      results = await asyncio.gather(*tasks)   # ALL fire simultaneously
+      return results
+
+COST PER 1000-PAGE BOOK:
+  Claude Haiku output: ~$0.00125 per 1K tokens
+  400 tokens per passage × 1,250 passages = 500,000 tokens
+  500,000 ÷ 1,000 × $0.00125 = ~$0.63 per book
+
+  You can charge $3-5 per analysis and make a healthy margin.
+
+────────────────────────────────────────────────────────────────────────────────
+SOLUTION 2 (KEEP YOUR FINE-TUNED MODEL, USE A GPU SERVER)
+────────────────────────────────────────────────────────────────────────────────
+
+If you want to keep using your book_explainer.gguf model (not pay per API call),
+you can rent a GPU server and use vLLM instead of Ollama.
+
+What is vLLM?
+  vLLM (Vector Language Model) is a high-throughput inference engine from UC Berkeley.
+  Unlike Ollama (designed for single-user local use), vLLM is built for serving
+  many users simultaneously. It uses:
+    - Continuous batching: processes multiple requests in parallel on one GPU
+    - PagedAttention: memory management that allows higher concurrency
+    - Much higher tokens/second than Ollama
+
+  On a single A100 GPU (80 GB VRAM):
+    Ollama (Qwen2.5-1.5B, Q4): ~10 tokens/second on CPU
+    vLLM (Qwen2.5-1.5B, fp16): ~800-1200 tokens/second on A100
+
+  Speed improvement: 100-120×
+  1,250 passages × 400 tokens = 500,000 tokens
+  500,000 ÷ 1,000 tokens/second = ~500 seconds = ~8 minutes
+
+  Still not 5 minutes for 1,250 passages on one GPU, but with 2 GPUs in parallel: ~4 minutes.
+
+GPU RENTAL COSTS:
+  RunPod.io:    A100 80GB = $1.89/hour, T4 16GB = $0.39/hour
+  Modal.com:    A100 = ~$2/hour, serverless (pay only while processing)
+  Lambda Labs:  A100 = $1.10/hour
+  AWS p3.2xlarge (V100): ~$3/hour
+
+  For a 1000-page analysis taking 8 minutes on one A100:
+    $1.89/hour × (8/60) hours = ~$0.25 per analysis
+  Much cheaper than cloud API for high volume.
+
+────────────────────────────────────────────────────────────────────────────────
+FULL ARCHITECTURE FOR "APP FOR THE MASSES"
+────────────────────────────────────────────────────────────────────────────────
+
+  User (browser)
+       │  uploads PDF
+       ▼
+  React Frontend  ──deployed on──►  Vercel (free)
+       │  POST /analyse
+       ▼
+  FastAPI Backend  ──deployed on──►  Railway / Render (~$7/month)
+       │
+       ├──► Upload PDF to ──────────►  Cloudflare R2 / AWS S3  (file storage)
+       │
+       ├──► Create job in ──────────►  Redis queue  (Upstash, free tier)
+       │         │
+       │         ▼
+       │    Celery Worker  (background processor)
+       │         │  fires 100 async API calls simultaneously
+       │         ▼
+       │    Claude Haiku API  ──► analysis results stream back
+       │         │
+       │         ▼
+       ├──► Store results in ───────►  PostgreSQL  (Supabase, free tier)
+       │
+       │  returns job_id immediately (no waiting)
+       ▼
+  Frontend polls GET /status/{job_id} every 3 seconds
+       │  results appear progressively as passages complete
+       ▼
+  Side-by-side reader fills in live
+
+WHAT EACH NEW COMPONENT DOES:
+
+  FastAPI (replaces Flask):
+    Flask is synchronous — it handles one request at a time and blocks while
+    waiting for Ollama/API responses. With 100 users uploading simultaneously,
+    the 101st user waits for all 100 to finish.
+    FastAPI is fully asynchronous — it handles all requests concurrently.
+    While waiting for Claude's response for user 1, it processes user 2, 3, 4...
+
+  Redis + Celery (job queue):
+    Instead of making the user wait at a loading spinner for 3 minutes:
+      1. User uploads PDF → instantly receive a job_id: "job_abc123"
+      2. Background worker picks up the job and processes it
+      3. User's browser polls /status/job_abc123 every 3 seconds
+      4. As passages complete, results appear on screen progressively
+
+    Redis is an in-memory database used as a message broker — workers read
+    tasks from it. Celery is the Python task queue library that manages workers.
+
+  PostgreSQL database:
+    Stores completed analyses permanently.
+    Benefits:
+      - Same book analysed twice → serve from cache instantly (free, instant)
+      - Users can revisit their analyses days later
+      - Analytics: which books are most popular?
+
+  Vercel (frontend hosting):
+    Deploys your React app to a public URL (e.g., deepread.app).
+    Free for personal projects. Automatic HTTPS, global CDN, deploys on git push.
+
+  Cloudflare R2 / AWS S3 (file storage):
+    Stores uploaded PDF files. Your server shouldn't store files locally because:
+      - Servers restart and lose local files
+      - Multiple server instances don't share local storage
+    S3/R2 is a persistent, distributed file store accessible from any server instance.
+
+────────────────────────────────────────────────────────────────────────────────
+SMARTER CHUNKING: NOT ALL 1,250 PASSAGES NEED ANALYSIS
+────────────────────────────────────────────────────────────────────────────────
+
+For a true 5-minute experience for the user, don't analyse the entire book upfront.
+Use a progressive strategy:
+
+  PHASE 1 (instant, 10 seconds):
+    - Extract chapter titles and first paragraph of each chapter
+    - Generate a "Book Overview" — themes, structure, author's purpose
+    - User sees this immediately while deeper analysis loads
+
+  PHASE 2 (30 seconds):
+    - Analyse the first 50 passages (first 25-30 pages)
+    - These appear as the user starts reading
+
+  PHASE 3 (on demand):
+    - Analyse chapters as the user scrolls to them
+    - "Lazy loading" — only process what the user is actually reading
+
+  PHASE 4 (background):
+    - If user stays engaged, queue the rest of the book for background processing
+    - Analysis is ready before they get there
+
+This approach makes the app FEEL instant even if full analysis takes 30+ minutes.
+
+────────────────────────────────────────────────────────────────────────────────
+COST STRUCTURE FOR A PAID APP
+────────────────────────────────────────────────────────────────────────────────
+
+  Infrastructure per month (small scale, ~100 users):
+    Railway (FastAPI):     $5-10/month
+    Supabase (PostgreSQL): Free tier (500 MB)
+    Upstash (Redis):       Free tier (10,000 commands/day)
+    Vercel (React):        Free tier
+    Cloudflare R2:         Free tier (10 GB storage)
+    Total infrastructure:  ~$10/month
+
+  Claude Haiku API cost per book analysis:
+    Average book (300 pages) = 375 passages × 400 tokens = ~$0.19/book
+    Large book (1000 pages) = 1,250 passages × 400 tokens = ~$0.63/book
+
+  Pricing model options:
+    Pay-per-book:    charge $2-5/book → ~$1.50-4.50 margin per analysis
+    Subscription:    $9/month for 20 books → $0.45/book (vs $0.19-0.63 cost)
+    Freemium:        5 passages free, pay to unlock full analysis
+
+────────────────────────────────────────────────────────────────────────────────
+STEP-BY-STEP ROADMAP TO GO PUBLIC
+────────────────────────────────────────────────────────────────────────────────
+
+  WEEK 1 — Make it fast:
+    □ Replace Ollama with Claude Haiku API in backend/app.py
+    □ Add asyncio for parallel processing (asyncio.gather)
+    □ Test: upload a 100-page PDF, verify it finishes in <30 seconds
+    □ Switch Flask to FastAPI
+
+  WEEK 2 — Make it deployable:
+    □ Create Railway account, deploy FastAPI backend
+    □ Create Vercel account, deploy React frontend
+    □ Update frontend to point to Railway URL (not localhost:5000)
+    □ Test the deployed version end to end
+    □ Add ANTHROPIC_API_KEY as environment variable in Railway dashboard
+
+  WEEK 3 — Make it robust:
+    □ Add Supabase (PostgreSQL) — store analysis results
+    □ Add caching: if same PDF hash analysed before, return stored result
+    □ Add Upstash Redis + Celery for background job processing
+    □ Add proper error handling and retry logic for API failures
+
+  WEEK 4 — Make it a product:
+    □ Add user authentication (Clerk or Supabase Auth)
+    □ Add Stripe payments (pay per book or subscription)
+    □ Add usage limits (free tier: 3 books, paid: unlimited)
+    □ Get a domain name (deepread.app, ~$10/year)
+    □ Set up HTTPS (automatic on Vercel + Railway)
+
+────────────────────────────────────────────────────────────────────────────────
+INTERVIEW QUESTIONS ON SCALING
+────────────────────────────────────────────────────────────────────────────────
+
+Q: How would you scale your DeepRead app to handle 10,000 concurrent users?
+
+A: The current architecture is single-user local. To scale:
+   1. Replace local Ollama with Claude Haiku API + asyncio.gather for parallel calls
+   2. Switch from Flask (synchronous) to FastAPI (fully async)
+   3. Add a job queue (Celery + Redis): users get a job_id immediately,
+      background workers process their books
+   4. Add PostgreSQL to cache results — if two users upload the same book, the
+      second gets results instantly from the cache
+   5. Deploy backend on auto-scaling infrastructure (Railway, AWS ECS)
+   6. Add a CDN (Cloudflare) in front of the frontend
+   The bottleneck at 10,000 concurrent users would be the Claude API rate limits —
+   solved by requesting a higher throughput tier from Anthropic.
+
+---
+
+Q: What is the difference between synchronous and asynchronous processing?
+
+A: Synchronous: do task A, wait for it to finish, then do task B.
+   Like a cashier who rings up one customer completely before moving to the next.
+   Asynchronous: start task A, while waiting for A's response start tasks B, C, D.
+   Like a waiter who takes order from table 1, submits it to the kitchen, then
+   takes orders from tables 2, 3, 4 while table 1's food is being prepared.
+
+   In DeepRead: current Flask is synchronous — while waiting for Ollama to
+   generate 400 tokens (4 minutes), Flask is completely blocked. No other request
+   can be processed. FastAPI with async/await allows Flask to handle 100 other
+   requests while waiting for Ollama's response.
+
+---
+
+Q: What is a job queue and why is it better than making the user wait?
+
+A: A job queue is a system where tasks are submitted to a queue and processed
+   by background workers, independently of the web request that created them.
+
+   Without queue: user uploads PDF → browser waits for 5 minutes → gets results.
+   Problem: if the user closes their browser, the work is lost. If the server
+   crashes, the work is lost. HTTP connections timeout after ~2 minutes by default.
+
+   With queue: user uploads PDF → instantly receives job_id → browser polls
+   every 3 seconds → worker processes book in background → results stored in DB.
+   Benefits: browser can close and reopen, server can restart, results persist.
+
+---
+
+Q: What is the difference between horizontal and vertical scaling?
+
+A: Vertical scaling: make the one server more powerful (more CPU, more RAM, bigger GPU).
+   Limitations: there's a maximum size of server, and it's expensive. Single point of failure.
+
+   Horizontal scaling: add more servers of the same size, distribute load between them.
+   Limitations: requires a load balancer, stateless application design (no local state),
+   shared database accessible by all instances.
+
+   For DeepRead: vertical = upgrade from T4 to A100 (10x faster inference).
+   Horizontal = run 10 FastAPI servers behind a load balancer (10x throughput).
+   In practice, you use both.
+
+================================================================================
 END OF DOCUMENT
 ================================================================================
 
@@ -3514,7 +3946,11 @@ Key technologies mastered in this project:
   React + Vite | pdfplumber | PyMuPDF | Unsloth | HuggingFace PEFT
   ThreadPoolExecutor | Rate Limiting | jsPDF | Flexbox | CSS animations
 
+Scaling concepts covered:
+  asyncio / async-await | FastAPI | Celery + Redis | PostgreSQL | vLLM
+  Horizontal vs Vertical Scaling | Job Queues | CDN | API Rate Limits
+
 This project demonstrates the COMPLETE ML product lifecycle:
-  Idea → Data → Training → Optimization → Deployment → Application → Code Quality
+  Idea → Data → Training → Optimization → Deployment → Application → Code Quality → Scale
 
 ================================================================================
